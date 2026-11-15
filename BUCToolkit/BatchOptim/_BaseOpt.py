@@ -11,7 +11,6 @@ from itertools import accumulate
 from typing import Dict, Any, Literal, Optional, Sequence, Tuple, List, Callable
 import time
 import warnings
-from abc import ABC, abstractmethod
 import os
 
 import numpy as np
@@ -31,7 +30,7 @@ FLOAT_TYPE = os.environ.get('BT_FLOAT_TYPE', 'float32')
 FLOAT_TYPE = DTYPE.get(FLOAT_TYPE, th.float32)
 
 
-class _BaseOpt(BaseMotion, ABC):
+class _BaseOpt(BaseMotion):
 
     #: Quantities known to the optimisation framework that may appear in
     #: ``dump_quantities`` / ``log_quantities``.
@@ -1169,7 +1168,6 @@ class _BaseOpt(BaseMotion, ABC):
         """
         pass
 
-    @abstractmethod
     def initialize_algo_param(self):
         """
         Override this method to initialize attribute variables for self._update_direction.
@@ -1186,7 +1184,6 @@ class _BaseOpt(BaseMotion, ABC):
         """
         raise NotImplementedError
 
-    @abstractmethod
     def _update_direction(
             self,
             g: th.Tensor,
@@ -1211,7 +1208,6 @@ class _BaseOpt(BaseMotion, ABC):
         """
         raise NotImplementedError
 
-    @abstractmethod
     def _update_algo_param(
             self,
             select_mask: th.Tensor,
