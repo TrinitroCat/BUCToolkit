@@ -542,7 +542,7 @@ the method of updating function arguments for a mask.
                 _steplength_ = _steplength
                 ori_steplength_ = steplength
                 batch_tensor_ = batch_indices
-                batch_scatter_ = batch_indices
+                batch_scatter_ = batch_scatter
             # Section: main update
             mask = Armijo_updater(
                 func,
