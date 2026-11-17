@@ -20,9 +20,11 @@ class CellOpt:
     """
     The optimiser that contains both coords and cells.
 
-    The wrapped optimiser only sees a tensor `Z` and a response `func(Z)`: this class
+    The wrapped optimiser (original _BaseOpt class) only sees a tensor `Z` and a response `func(Z)`: this class
     is a change of variables from the Cartesian coordinates and the cell vectors to
     `Z`, where every structure contributes 3N + 6 variables.
+
+    The corresponding batch_updater/log/dumper are also wrapped with proper format.
 
     Note:
         `Cell` and `Stress` may be requested in `dump_quantities` / `log_quantities`.
@@ -134,8 +136,8 @@ class CellOpt:
         self._coo_batch_scatter: th.Tensor | None = None
         # batch updaters replaced by `run`: the outer one is called after the trailing
         # batch state has been updated
-        self._delegate_update_batch: Callable | None = None
-        self._delegate_line_search_update: Callable | None = None
+        self._orig_update_batch: Callable | None = None
+        self._orig_line_search_update: Callable | None = None
         # cache of the last joint-point conversion, filled by the augmented objective
         self.__cache_Z: th.Tensor | None = None
         self.__cache_cell: th.Tensor | None = None
@@ -257,26 +259,24 @@ class CellOpt:
         """
         Transform the atomic forces and cell stresses to the grad of joint variables (coo, cell)
         Returns:
-            grad_cell_vec.tril(-1), grad_frac_coo
+            grad_cell_vec, the lower triangular gradient with respect to the cell variables,
+            and grad_frac_coo, the gradient with respect to the fractional coordinates.
         """
+        # cell gradient, dE/dR^T = -V R^{-1} (Q^T sigma Q) with R = std_cell_vec^T
         volume = th.diagonal(std_cell_vec, dim1=-2, dim2=-1).prod(-1)  # (B, )
-        QT_s_Q = Q.mT @ stress @ Q
+        QT_s_Q = Q.mT @ stress @ Q  # (B, 3, 3)
         grad_cell_vec = volume.reshape(-1, 1, 1) * th.linalg.solve_triangular(
             std_cell_vec.mT, QT_s_Q, upper=True
         ).neg_()  # (B, 3, 3)
+        # coordinate gradient, dE/df = dE/dX A^T
         if batch_scatter is None:
-            # grad: (B, N, 3)
-            # stress: (B, 3, 3),
-            grad_frac_coo = grad_coo @ cells.mT
+            grad_frac_coo = grad_coo @ cells.mT  # (B, N, 3) @ (B, 3, 3)
         else:
-            # grad: (1, sumN, 3)
-            # stress: (B, 3, 3),
-            # Q: (1, sumN, 3)
             grad_frac_coo = th.einsum(
                 'bij, ikj -> bik',
                 grad_coo,
-                cells.index_select(0, batch_scatter)
-            )  # (sumN, 3, 3)
+                cells.index_select(0, batch_scatter)  # (sumN, 3, 3)
+            )  # (1, sumN, 3)
 
         return grad_cell_vec.tril(), grad_frac_coo
 
@@ -310,8 +310,10 @@ class CellOpt:
         Returns:
 
         """
-        cell_args = cell_args.reshape(-1, 6)
-        std_cell_vec = cell_args.new_zeros((cell_args.shape[0], 3, 3))
+        cell_args = cell_args.reshape(-1, 6)  # (B, 6)
+        std_cell_vec = cell_args.new_zeros((cell_args.shape[0], 3, 3))  # (B, 3, 3)
+        # the six entries are the flattened lower triangular positions of `_cell_to_args`,
+        # i.e. TRIL_INDEX = (0, 3, 4, 6, 7, 8) of the row major matrix
         std_cell_vec[:, 0, 0] = cell_args[:, 0]
         std_cell_vec[:, 1, 0] = cell_args[:, 1]
         std_cell_vec[:, 1, 1] = cell_args[:, 2]
@@ -427,6 +429,7 @@ class CellOpt:
                 batch) and their rotators, as carried by the objective arguments.
 
         Returns:
+             std_cells, cell_vec, X, Q, coo_batch_scatter, cell_indx, coo_indx
             The standard cells, the cell vectors, the Cartesian coordinates, the rotators,
             the atom -> structure map (None for a regular batch), and the row indices of
             the cell and atom variables of the evaluated tensor.
@@ -437,32 +440,34 @@ class CellOpt:
         """
         joint_counts, Q = batch_tail
         _device = Z.device
-        Q = Q.to(_device)
-        if joint_counts is None:
-            cell_indx = self.cell_indx.to(_device)
-            coo_indx = self.coo_indx.to(_device)
+        Q = Q.to(_device)  # (n, 3, 3)
+        if joint_counts is None:  # regular batch: every structure has the same width
+            cell_indx = self.cell_indx.to(_device)  # (n, 2), the last two rows of each block
+            coo_indx = self.coo_indx.to(_device)  # (N, )
             coo_batch_scatter = None
             Q_ex = Q
         else:
-            _counts = joint_counts.to(_device)
+            # One block of joint_counts[i] rows per structure, of which the last two rows
+            # are its cell variables; the split needs the counts only.
+            _counts = joint_counts.to(_device)  # (n, )
             _n_frame = int(Q.shape[0])
-            _rows = th.arange(int(Z.shape[1]), device=_device, dtype=th.int64)
+            _rows = th.arange(int(Z.shape[1]), device=_device, dtype=th.int64)  # (rows, )
             _frame_of_row = th.repeat_interleave(
                 th.arange(_n_frame, device=_device, dtype=th.int64), _counts, dim=0
-            )
-            _row_start = th.cumsum(_counts, 0) - _counts
-            _offset = _rows - _row_start.index_select(0, _frame_of_row)
-            _is_atom = _offset < (_counts - 2).index_select(0, _frame_of_row)
-            coo_indx = _rows[_is_atom]
-            cell_indx = _rows[~_is_atom]
-            coo_batch_scatter = _frame_of_row[_is_atom]
-            Q_ex = Q.index_select(0, coo_batch_scatter)
-        std_cells = self._args_to_cell(Z.index_select(1, cell_indx))
-        frac_coo = Z.index_select(1, coo_indx)
+            )  # (rows, ), structure index of every row
+            _row_start = th.cumsum(_counts, 0) - _counts  # (n, ), first row of every block
+            _offset = _rows - _row_start.index_select(0, _frame_of_row)  # (rows, ), offset in block
+            _is_atom = _offset < (_counts - 2).index_select(0, _frame_of_row)  # (rows, )
+            coo_indx = _rows[_is_atom]  # (sumN, )
+            cell_indx = _rows[~_is_atom]  # (2n, )
+            coo_batch_scatter = _frame_of_row[_is_atom]  # (sumN, )
+            Q_ex = Q.index_select(0, coo_batch_scatter)  # (sumN, 3, 3)
+        std_cells = self._args_to_cell(Z.index_select(1, cell_indx))  # (n, 3, 3) lower triangular
+        frac_coo = Z.index_select(1, coo_indx)  # (B, N, 3) or (1, sumN, 3)
         if coo_batch_scatter is None:
             std_cells_ex = std_cells
         else:
-            std_cells_ex = std_cells.index_select(0, coo_batch_scatter)
+            std_cells_ex = std_cells.index_select(0, coo_batch_scatter)  # (sumN, 3, 3)
         cell_vec, X = self._inv_cell_transform(
             frac_coo, std_cells, std_cells_ex, Q, Q_ex, coo_batch_scatter
         )
@@ -487,13 +492,15 @@ class CellOpt:
         Note:
             `dE/df = dE/dX A^T` for the fractional coordinates, so `dE/dX = dE/df A^{-T}`.
         """
-        grad_frac = joint_grad.index_select(1, self.coo_indx)
-        if self._coo_batch_scatter is None:
-            return th.linalg.solve(cell_vec, grad_frac.mT).mT
-        cells_ex = cell_vec.index_select(0, self._coo_batch_scatter)
-        return th.linalg.solve(
-            cells_ex, grad_frac[0].unsqueeze(-1)
-        ).squeeze(-1).unsqueeze(0)
+        # dE/dX = dE/df A^{-T}, i.e. X A^T = dE/df solved from the right
+        grad_frac = joint_grad.index_select(1, self.coo_indx)  # (B, N, 3) or (1, sumN, 3)
+        if self._coo_batch_scatter is None:  # regular batch
+            return th.linalg.solve_ex(cell_vec.mT, grad_frac, left=False)[0]  # (B, N, 3)
+        else:
+            cells_ex = cell_vec.index_select(0, self._coo_batch_scatter)  # (sumN, 3, 3)
+            return th.linalg.solve_ex(
+                cells_ex.mT, grad_frac[0].unsqueeze(1), left=False
+            )[0].squeeze(1).unsqueeze(0)  # (1, sumN, 3)
 
     def set_system_info(
             self,
@@ -544,6 +551,7 @@ class CellOpt:
         state = self._opt.s
         if state is None:
             return
+        # thresholds of the Cartesian force and of the stress
         cell_vec, stress = self._recover_from_joint_state(state.X, state.X_grad)
         grad_X = self._joint_grad_to_cartesian(state.X_grad, cell_vec)
         if self._coo_batch_scatter is None:
@@ -611,9 +619,10 @@ class CellOpt:
         """
         func_args = self._select_batch_tail(func_args, mask)
         grad_func_args = self._select_batch_tail(grad_func_args, mask)
-        if self._delegate_update_batch is not None:
-            return self._delegate_update_batch(
-                mask, func_args, func_kwargs, grad_func_args, grad_func_kwargs)
+        if self._orig_update_batch is not None:
+            return self._orig_update_batch(
+                mask, func_args, func_kwargs, grad_func_args, grad_func_kwargs
+            )
         return func_args, func_kwargs, grad_func_args, grad_func_kwargs
 
     def _update_line_search_batch(
@@ -633,9 +642,10 @@ class CellOpt:
         """
         func_args = self._select_batch_tail(func_args, mask)
         grad_func_args = self._select_batch_tail(grad_func_args, mask)
-        if self._delegate_line_search_update is not None:
-            return self._delegate_line_search_update(
-                mask, func_args, func_kwargs, grad_func_args, grad_func_kwargs)
+        if self._orig_line_search_update is not None:
+            return self._orig_line_search_update(
+                mask, func_args, func_kwargs, grad_func_args, grad_func_kwargs
+            )
         return func_args, func_kwargs, grad_func_args, grad_func_kwargs
 
     def _recover_from_joint_state(
@@ -913,10 +923,10 @@ class CellOpt:
             argmin func: Tensor(X.shape), the Cartesian coordinates of the minimum.
             grad of argmin func: Tensor(X.shape), only output when `output_grad` == True. The Cartesian gradient corresponding to the minimum.
         """
-        # match the dtype contract of the wrapped optimiser, so that the standard frame,
-        # the joint buffers and the optimised tensor share one precision
+        # Section: input checks. The dtype contract of the wrapped optimiser keeps the
+        # standard frame, the joint buffers and the optimised tensor in one precision.
         X = X.to(device=self.device, dtype=FLOAT_TYPE)
-        # initialise the cell vectors; `cell_vectors` wins over the retained metadata
+        # `cell_vectors` wins over the retained metadata
         if cell_vectors is not None:
             cell_source = cell_vectors
         else:
@@ -949,7 +959,7 @@ class CellOpt:
                 f'Detached nearly degenerated cell vector. Volumes are {vol.numpy(force=True)}. '
                 f'Please check the input cell vector!'
             )
-        # handle the cell mask
+        # Section: masks. Zero freezes an atom or a cell entry.
         if fixed_cell_tensor is None:
             fixed_cell_tensor = th.ones_like(self.cell_vec_tensor)
         if fixed_cell_tensor.ndim == 2:
@@ -960,11 +970,11 @@ class CellOpt:
             fixed_cell_tensor, cells = th.broadcast_tensors(fixed_cell_tensor, self.cell_vec_tensor)
         except Exception as e:
             raise ValueError(f"Invalid cell_mask shape {fixed_cell_tensor.shape}. ")
-        # handle the coo mask
         fixed_atom_tensor = self._opt_cls.handle_motion_mask(X, fixed_atom_tensor)
         self.n_batch = len(batch_indices) if batch_indices is not None else X.shape[0]
 
-        # Here is the untransformed data. self.initialize would re-format the joint_X
+        # Section: joint variables and batch state. `prepare_augment_cell` builds the
+        # untransformed joint tensor, which `initialize` then reformats.
         self.joint_X, self.joint_mask, self.joint_batch_index = self.prepare_augment_cell(
             cells,
             X,
@@ -972,16 +982,17 @@ class CellOpt:
             fixed_cell_tensor,
             batch_indices
         )
-        # The batch state travels with the objective arguments: their last positional
-        # entry carries the structure row counts and their rotators, and the batch
-        # updaters keep it in step with every shortening of the batch.
+        # Section: objective arguments. The batch state travels as the last positional
+        # argument: the structure row counts and their rotators. The batch updaters keep
+        # it in step with every shortening of the batch.
         joint_batch_tail = self._full_batch_tail()
-        self._delegate_update_batch = self._opt._update_batch
-        self._delegate_line_search_update = self._opt._line_search._update_batch
+        self._orig_update_batch = self._opt._update_batch
+        self._orig_line_search_update = self._opt._line_search._update_batch
         self._opt.set_batch_updater(
             method=self._update_batch,
             line_search_method=self._update_line_search_batch,
         )
+        # Section: optimisation
         aug_func = self.make_aug_cell_func(func)
         aug_grad_func = self.make_aug_cell_grad_func(grad_func)
 
@@ -1001,7 +1012,7 @@ class CellOpt:
             batch_indices=self.joint_batch_index,
         )
 
-        # the returned state always spans the whole batch
+        # Section: result recovery. The returned state always spans the whole batch.
         if output_grad:
             energies, joint_X, joint_grad = _results
         else:
@@ -1030,6 +1041,8 @@ class CellOpt:
             The wrapped consumer runs unchanged in a helper thread, so writing, the
             completion event and the back pressure are untouched.
         """
+        # Section: forward a converted stream to the wrapped consumer, which keeps its
+        # writing, completion event and back pressure unchanged
         converted: queue.Queue = queue.Queue(maxsize=dump_queue.maxsize)
         consumer = threading.Thread(
             target=type(self._opt)._do_async_dump, args=(self._opt, converted), daemon=True)
@@ -1054,7 +1067,8 @@ class CellOpt:
         """
         dumper, sync, arrays = items[0], items[1], list(items[2:])
         if sync is not None:
-            sync.synchronize()
+            sync.synchronize()  # the CPU buffers are only valid after the copy event
+        # Section: recover the extra quantities from the joint state of that step
         if self._should_dump_cell or self._should_dump_stress:
             names = tuple(self._opt.get_dump_vars())
             joint_X = arrays[names.index('X')]
@@ -1079,6 +1093,8 @@ class CellOpt:
         Note:
             The wrapped consumer runs unchanged in a helper thread.
         """
+        # Section: forward a converted stream to the wrapped consumer, which keeps its
+        # formatting, completion event and back pressure unchanged
         converted: queue.Queue = queue.Queue(maxsize=print_queue.maxsize)
         consumer = threading.Thread(
             target=type(self._opt)._do_async_print, args=(self._opt, converted), daemon=True)
@@ -1106,7 +1122,8 @@ class CellOpt:
         sync, iteration, convergence, step_time = items[0], items[1], items[2], items[3]
         values = list(items[4:])
         if sync is not None:
-            sync.synchronize()
+            sync.synchronize()  # the CPU buffers are only valid after the copy event
+        # Section: replace the joint quantities by the physical ones
         names = tuple(self._opt.get_log_vars())
         joint_X = values[names.index('X')]
         joint_grad = self._joint_grad_from_arrays(names, values)
@@ -1115,6 +1132,7 @@ class CellOpt:
         grad_X = self._joint_grad_to_cartesian(joint_grad, cell_vec)
         values[names.index('X')] = X
         if 'X_grad' in names:
+            # the consumer negates this entry when it prints the forces
             values[names.index('X_grad')] = grad_X
         if 'Force' in names:
             values[names.index('Force')] = -grad_X
