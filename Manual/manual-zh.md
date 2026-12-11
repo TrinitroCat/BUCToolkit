@@ -51,9 +51,9 @@ CLI 使用 `buctoolkit -i input.yml` 或 `buctoolkit input.yml` 读取 YAML。�
 | `DATA_READER_KWARGS` | 映射 | 传给 `DATA_PATH` 和 `VAL_SET_PATH` 对应结构读取器的额外关键字参数；不会被其他数据路径继承。 |
 | `FSDATA_PATH` | 路径 | NEB、Blue-Moon CMD 等成对任务的终态数据。[Blue-Moon CMD](examples-zh.md#blue-moon-cmd) |
 | `FSDATA_READER_KWARGS` | 映射 | 仅传给 `FSDATA_PATH` 对应结构读取器的额外关键字参数。 |
-| `IMAGES_DATA_PATH_LIST` | 路径列表 | 仅 CLI：CMD 的显式镜像文件；与 `FSDATA_PATH`/`FSDATA_READER_KWARGS` 互斥，并忽略 `N_IMAGES`。 |
+| `IMAGES_DATA_PATH_LIST` | 路径列表 | 仅 CLI：CMD 的 batch 路径；每个 entry 是一个镜像集/batch，读取其中全部结构并合并。与 `FSDATA_PATH`/`FSDATA_READER_KWARGS` 互斥，并忽略 `N_IMAGES`。 |
 | `IMAGES_DATA_READER_KWARGS` | 映射 | 仅 CLI：`IMAGES_DATA_PATH_LIST` 每项结构读取器的关键字参数。 |
-| `IMAGES_WEIGHTS` | 浮点数列表 | 仅 CLI：与 `IMAGES_DATA_PATH_LIST` 一一对应的最终积分权重。 |
+| `IMAGES_WEIGHTS` | 列表 | 仅 CLI：平铺权重会复用于所有 batch；嵌套列表则为每个 batch 单独给一组。结构数与权重数不匹配的 batch 会警告并跳过。 |
 | `DISPDATA_PATH` | 路径 | DIMER、KRYLOV、KRYDYN 过渡态搜索的初始位移/方向数据。 |
 | `DISP_DATA_READER_KWARGS` | 映射 | 仅传给 `DISPDATA_PATH` 对应结构读取器的额外关键字参数。 |
 | `VAL_SET_PATH` | 路径 | 训练时显式指定验证集。 |

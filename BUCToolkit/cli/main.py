@@ -30,10 +30,10 @@ from BUCToolkit.api.DataLoaders import (
     PyGDataLoader,
     MACEDataLoader,
     make_blue_moon_points,
-    make_custom_images,
     make_neb_points,
     make_slow_growth_images,
 )
+from BUCToolkit.cli._custom_images import assemble_custom_batches
 import BUCToolkit.Preprocessing.load_files as load_files
 from BUCToolkit.cli.convert_data import main_convert
 from BUCToolkit.cli._config import (
@@ -314,15 +314,11 @@ def parse_center_input_file(
             )
         if not isinstance(images_data_reader_kwargs, dict):
             raise TypeError('`IMAGES_DATA_READER_KWARGS` must be a mapping.')
-        if images_weights is not None:
-            if not isinstance(images_weights, (list, tuple)):
-                raise TypeError('`IMAGES_WEIGHTS` must be a list of numbers.')
-            if len(images_weights) != len(images_data_path_list):
-                raise ValueError(
-                    '`IMAGES_WEIGHTS` must contain one weight per '
-                    f'`IMAGES_DATA_PATH_LIST` entry ({len(images_data_path_list)}), '
-                    f'but got {len(images_weights)}.'
-                )
+        if images_weights is not None and not isinstance(images_weights, (list, tuple)):
+            raise TypeError(
+                '`IMAGES_WEIGHTS` must be a flat list of weights or a nested '
+                'list with one weight list per batch.'
+            )
     else:
         if data_path == '': raise ValueError(f'`DATA_PATH` is not defined.')
         if images_weights is not None:
@@ -366,17 +362,16 @@ def parse_center_input_file(
     is_shuffle = config.get('IS_SHUFFLE', False)
     if custom_images:
         converter = bt.preprocessing.CreateLoadableData(verbose=1)
-        structures = []
-        for path in images_data_path_list:
+
+        def _read_custom_batch(path):
             loaded = load_data(data_type, path, images_data_reader_kwargs)
-            items = converter.to_pyg_loader(loaded, labels=None)['data']
-            if len(items) != 1:
-                raise ValueError(
-                    f'`IMAGES_DATA_PATH_LIST` entry {path!r} must contain '
-                    f'exactly one structure, but got {len(items)}.'
-                )
-            structures.append(items[0])
-        run_data = make_custom_images(structures, images_weights)
+            return converter.to_pyg_loader(loaded, labels=None)['data']
+
+        run_data = assemble_custom_batches(
+            images_data_path_list,
+            _read_custom_batch,
+            images_weights,
+        )
         dataset_args = (run_data,)
         if cmd_scheme == 'BLUE_MOON' and images_weights is None:
             warnings.warn(
@@ -387,13 +382,10 @@ def parse_center_input_file(
                 stacklevel=2,
             )
         configured_n_images = md_config.get('N_IMAGES', None)
-        if (
-                configured_n_images is not None
-                and int(configured_n_images) != len(structures)
-        ):
+        if configured_n_images is not None:
             warnings.warn(
-                '`N_IMAGES` is ignored for `IMAGES_DATA_PATH_LIST`; using the '
-                f'actual {len(structures)} images.',
+                '`N_IMAGES` is ignored for `IMAGES_DATA_PATH_LIST`; each batch '
+                'uses the structures actually read from its path.',
                 RuntimeWarning,
                 stacklevel=2,
             )

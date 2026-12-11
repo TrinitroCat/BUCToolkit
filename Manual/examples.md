@@ -280,8 +280,11 @@ Initial and final pairs must have matching atom counts and atomic-number order.
 The generated `ImageData` carries the final integration weights, which the CMD
 API records in the `integral_weights` column. To supply explicit custom images,
 use `IMAGES_DATA_PATH_LIST` with `IMAGES_WEIGHTS` (CLI) or pass an `ImageData`
-list to `ImageDataLoader`; this path ignores `N_IMAGES` and is mutually
-exclusive with `FSDATA_PATH`.
+list to `ImageDataLoader`. Each CLI path is one image set/batch; `IMAGES_WEIGHTS`
+may be a flat list reused for every batch or a nested list with one weight list
+per batch. Batches whose structure/weight counts or image counts disagree are
+skipped with a warning. This path ignores `N_IMAGES` and is mutually exclusive
+with `FSDATA_PATH`.
 
 ## Vibrational Analysis
 

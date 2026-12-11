@@ -54,9 +54,9 @@ file are resolved relative to that file.
 | `DATA_READER_KWARGS` | mapping | Extra keyword arguments for the reader of `DATA_PATH` and `VAL_SET_PATH`. It is not inherited by the other data paths. |
 | `FSDATA_PATH` | path | Final-state data for paired tasks such as NEB and Blue-Moon CMD. [Blue-Moon CMD](examples.md#blue-moon-cmd) |
 | `FSDATA_READER_KWARGS` | mapping | Extra keyword arguments for the reader of `FSDATA_PATH` only. |
-| `IMAGES_DATA_PATH_LIST` | list of paths | CLI-only explicit image files for CMD. Mutually exclusive with `FSDATA_PATH`/`FSDATA_READER_KWARGS`; `N_IMAGES` is ignored. |
+| `IMAGES_DATA_PATH_LIST` | list of paths | CLI-only CMD batch paths. Each entry is one image set/batch; all structures read from it are merged. Mutually exclusive with `FSDATA_PATH`/`FSDATA_READER_KWARGS`; `N_IMAGES` is ignored. |
 | `IMAGES_DATA_READER_KWARGS` | mapping | CLI-only reader keyword arguments for every `IMAGES_DATA_PATH_LIST` entry. |
-| `IMAGES_WEIGHTS` | list of floats | CLI-only final integration weights, one per `IMAGES_DATA_PATH_LIST` entry. |
+| `IMAGES_WEIGHTS` | list | CLI-only final weights: a flat list reused for every batch, or a nested list with one weight list per batch. Mismatched batches are skipped with a warning. |
 | `DISPDATA_PATH` | path | Initial direction/displacement data for DIMER, KRYLOV, and KRYDYN TS searches. |
 | `DISP_DATA_READER_KWARGS` | mapping | Extra keyword arguments for the reader of `DISPDATA_PATH` only. |
 | `VAL_SET_PATH` | path | Explicit training validation set. |

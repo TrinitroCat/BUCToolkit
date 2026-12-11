@@ -14,7 +14,10 @@
   were removed.
 - Added CLI-only `IMAGES_DATA_PATH_LIST`, `IMAGES_DATA_READER_KWARGS`, and
   `IMAGES_WEIGHTS` for explicit custom image sets, mutually exclusive with
-  `FSDATA_PATH`/`FSDATA_READER_KWARGS`.
+  `FSDATA_PATH`/`FSDATA_READER_KWARGS`. Each path is one batch; weights may be
+  a flat list reused for every batch or nested per batch, and batches with
+  mismatched structure/weight counts or image counts are skipped with a
+  warning instead of aborting the run.
 - The central `main` MD and CMD tests now build samples with non-uniform masses:
   every atom is drawn with equal probability from the light, medium and heavy
   groups H / Al / Pd (a uniform draw split at 1/3 and 2/3). The equipartition

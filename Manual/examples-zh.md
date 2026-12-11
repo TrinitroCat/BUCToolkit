@@ -273,8 +273,10 @@ runner.run(MyModel)
 初态和终态必须具有匹配的原子数及原子序数排列。生成的 `ImageData` 自带最终
 积分权重，CMD API 会把它写入轨迹的 `integral_weights` 列。若要显式给出镜像，
 CLI 使用 `IMAGES_DATA_PATH_LIST` + `IMAGES_WEIGHTS`，Python API 直接向
-`ImageDataLoader` 传入 `ImageData` 列表；该路径忽略 `N_IMAGES`，且与
-`FSDATA_PATH` 互斥。
+`ImageDataLoader` 传入 `ImageData` 列表。CLI 的每个路径是一个镜像集/batch；
+`IMAGES_WEIGHTS` 可以是复用于所有 batch 的平铺列表，也可以是每个 batch 一组
+的嵌套列表；结构数/权重数或镜像数不一致的 batch 会警告并跳过。该路径忽略
+`N_IMAGES`，且与 `FSDATA_PATH` 互斥。
 
 ### 通过API运行振动频率(简谐)计算
 
