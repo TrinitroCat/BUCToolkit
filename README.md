@@ -477,9 +477,9 @@ SAVE_PREDICTIONS: !!bool true  # only for predictions. Whether output prediction
 ###DATA_NAME_SELECTOR: !!str ".*$"  # regular express to select data names. Only matched name will be finally load.
 ###FSDATA_PATH: !!str your/final/state/data/path  # used for calc. requiring both initial and final states, e.g., CI-NEB
 ###FSDATA_READER_KWARGS: {}     # keyword arguments for the structure reader of FSDATA_PATH only.
-###IMAGES_DATA_PATH_LIST: !!null null  # CLI-only explicit image paths for CMD; mutually exclusive with FSDATA_PATH
-###IMAGES_DATA_READER_KWARGS: {}       # CLI-only reader kwargs for every IMAGES_DATA_PATH_LIST entry
-###IMAGES_WEIGHTS: !!null null         # CLI-only final integration weights, one per explicit image
+###IMAGES_DATA_PATH_LIST: !!null null  # explicit image paths for CMD; mutually exclusive with FSDATA_PATH
+###IMAGES_DATA_READER_KWARGS: {}       # reader kwargs for every IMAGES_DATA_PATH_LIST entry
+###IMAGES_WEIGHTS: !!null null         # final integration weights, one per explicit image
 ###DISPDATA_PATH: !!str your/displacement/data/path  # used for calc. requiring initial guess of a direction, e.g., DIMER/KRYLOV/KRYDYN transition-state searches
 ###DISP_DATA_READER_KWARGS: {}  # keyword arguments for the structure reader of DISPDATA_PATH only.
 ###VAL_SET_PATH: !!str your/validation/set/path  # used for training that requires validation data

@@ -456,9 +456,9 @@ SAVE_PREDICTIONS: !!bool true  # 仅用于预测。是否将预测结果输出�
 ###DATA_NAME_SELECTOR: !!str ".*$"  # 用于选择数据名称的正则表达式，仅加载匹配的名称
 ###FSDATA_PATH: !!str your/final/state/data/path  # 用于需要初态和终态的计算，如 CI‑NEB
 ###FSDATA_READER_KWARGS: {}     # 仅用于 FSDATA_PATH 的结构读取器关键字参数
-###IMAGES_DATA_PATH_LIST: !!null null  # 仅 CLI：CMD 显式镜像路径列表；与 FSDATA_PATH 互斥
-###IMAGES_DATA_READER_KWARGS: {}       # 仅 CLI：每个显式镜像路径的结构读取器关键字参数
-###IMAGES_WEIGHTS: !!null null         # 仅 CLI：与显式镜像一一对应的最终积分权重
+###IMAGES_DATA_PATH_LIST: !!null null  # CMD 显式镜像路径列表；与 FSDATA_PATH 互斥
+###IMAGES_DATA_READER_KWARGS: {}       # 每个显式镜像路径的结构读取器关键字参数
+###IMAGES_WEIGHTS: !!null null         # 与显式镜像一一对应的最终积分权重
 ###DISPDATA_PATH: !!str your/displacement/data/path  # 用于需要初始方向猜测的计算，如 DIMER/KRYLOV/KRYDYN 过渡态搜索
 ###DISP_DATA_READER_KWARGS: {}  # 仅用于 DISPDATA_PATH 的结构读取器关键字参数
 ###VAL_SET_PATH: !!str your/validation/set/path  # 训练时需要的验证集路径
