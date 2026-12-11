@@ -97,6 +97,13 @@ class ImageData(Data):
         for name, value in (('velocity', velocity), ('fixed', fixed)):
             if value is None:
                 continue
+            if name == 'fixed' and value.ndim == 1:
+                if value.numel() != n_atom:
+                    raise ValueError(
+                        f'`fixed` must contain {n_atom} atom masks, but got '
+                        f'{tuple(value.shape)}.'
+                    )
+                value = value.unsqueeze(-1).expand(n_atom, 3).unsqueeze(0)
             if value.ndim not in (2, 3):
                 raise ValueError(
                     f'`{name}` must have shape (n_images, n_atom, 3) or '
@@ -104,15 +111,15 @@ class ImageData(Data):
                 )
             if value.ndim == 2:
                 value = value.unsqueeze(0)
-                if name == 'velocity':
-                    velocity = value
-                else:
-                    fixed = value
             if tuple(value.shape[-2:]) != (n_atom, 3) or value.shape[0] not in (1, n_images):
                 raise ValueError(
                     f'`{name}` must have shape (n_images, n_atom, 3) or '
                     f'(1, n_atom, 3), but got {tuple(value.shape)}.'
                 )
+            if name == 'velocity':
+                velocity = value
+            else:
+                fixed = value
         if integral_weights is not None:
             if integral_weights.ndim != 1 or integral_weights.numel() != n_images:
                 raise ValueError(
