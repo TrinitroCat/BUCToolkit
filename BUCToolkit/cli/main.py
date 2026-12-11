@@ -26,9 +26,12 @@ from BUCToolkit.BatchGenerate.coords_interp import direction_for_finite_diff
 from BUCToolkit.cli.print_logo import generate_display_art
 import BUCToolkit.api as api
 from BUCToolkit.api.DataLoaders import (
+    ImageDataLoader,
     PyGDataLoader,
     ISFSPyGDataLoader,
     MACEDataLoader,
+    make_blue_moon_points,
+    make_slow_growth_images,
 )
 import BUCToolkit.Preprocessing.load_files as load_files
 from BUCToolkit.cli.convert_data import main_convert
@@ -236,6 +239,28 @@ def parse_center_input_file(
                 '`BATCH_SIZE` must be the integer 1 for constrained molecular '
                 f'dynamics, but got {batch_size!r}.'
             )
+        constr_file = md_config.get('CONSTRAINTS_FILE', config.get('CONSTRAINTS_FILE', None))
+        constr_name = md_config.get('CONSTRAINTS_FUNC', config.get('CONSTRAINTS_FUNC', None))
+        if 'CONSTRAINTS_FILE' in config or 'CONSTRAINTS_FUNC' in config:
+            warnings.warn(
+                "Top-level `CONSTRAINTS_FILE` and `CONSTRAINTS_FUNC` are deprecated; "
+                "place them under `MD`.",
+                FutureWarning,
+                stacklevel=2,
+            )
+        if constr_file is None:
+            raise ValueError(f"`CONSTRAINTS_FILE` must be specified.")
+        if constr_name is None:
+            raise ValueError(f"`CONSTRAINTS_FUNC` must be specified.")
+        constr_func = load_model(constr_file, constr_name)
+        constr_val_name = md_config.get('CONSTRAINTS_VAL_FUNC', None)
+        constr_val = (
+            load_model(constr_file, constr_val_name)
+            if constr_val_name is not None else None
+        )
+    else:
+        constr_func = None
+        constr_val = None
 
     model_type = str(config.get('MODEL_TYPE', 'pyg')).lower()
 
@@ -327,7 +352,7 @@ def parse_center_input_file(
         valid_data = converter.to_pyg_loader(val_data)
         dataset_args = (train_data, valid_data)
 
-    elif task_type == 'NEB' or (task_type == 'CMD' and cmd_scheme == 'BLUE_MOON'):
+    elif task_type == 'NEB':
         if is_shuffle:
             raise ValueError(f"`IS_SHUFFLE` must be false for paired task `{task_type}`.")
         # handle the final state configuration data
@@ -343,9 +368,37 @@ def parse_center_input_file(
         run_data = converter.to_isfs_pyg_loader(data, fs_data)
         dataset_args = (run_data,)
 
+    elif task_type == 'CMD' and cmd_scheme == 'BLUE_MOON':
+        if is_shuffle:
+            raise ValueError(f"`IS_SHUFFLE` must be false for paired task `{task_type}`.")
+        fs_data_path = config.get('FSDATA_PATH', None)
+        if fs_data_path is None:
+            raise ValueError(
+                f"`FSDATA_PATH` is not defined. For BLUE_MOON CMD, you must "
+                "specify the final-state-configuration data path by `FSDATA_PATH`."
+            )
+        fs_data = load_data(data_type, fs_data_path, fs_data_reader_kwargs)
+        _validate_paired_structures(source_data, fs_data, 'FSDATA_PATH')
+        fs_data = fs_data[selected_indices]
+        converter = bt.preprocessing.CreateLoadableData(verbose=1)
+        is_data_list = converter.to_pyg_loader(data, labels=None)['data']
+        fs_data_list = converter.to_pyg_loader(fs_data, labels=None)['data']
+        n_images = md_config.get('N_IMAGES', 1)
+        method = md_config.get('IMAGE_INTERP_METHOD', 'gaussian_legendre')
+        run_data = make_blue_moon_points(
+            is_data_list,
+            fs_data_list,
+            constr_func,
+            n_points=n_images,
+            method=method,
+        )
+        dataset_args = (run_data,)
+
     elif task_type == 'CMD':
         converter = bt.preprocessing.CreateLoadableData(verbose=1)
-        run_data = converter.to_pyg_loader(data, labels=None)
+        is_data_list = converter.to_pyg_loader(data, labels=None)['data']
+        n_images = md_config.get('N_IMAGES', 1)
+        run_data = make_slow_growth_images(is_data_list, n_images=n_images)
         dataset_args = (run_data,)
 
     elif task_type == 'TS':  # Need a dimer initial guess
@@ -403,8 +456,10 @@ def parse_center_input_file(
     if model_type == 'vasp':
         from BUCToolkit.api.DataLoaders import ExtProcDataLoader
         dataloader = ExtProcDataLoader
-    elif task_type == 'NEB' or (task_type == 'CMD' and cmd_scheme == 'BLUE_MOON'):
+    elif task_type == 'NEB':
         dataloader = ISFSPyGDataLoader
+    elif task_type == 'CMD':
+        dataloader = ImageDataLoader
     elif model_type == 'mace' and task_type == 'TRAIN':
         dataloader = MACEDataLoader
     else:
@@ -429,25 +484,8 @@ def parse_center_input_file(
     runner.set_dataloader(dataloader, {**data_loader_kwargs, **dataloader_config})
     # set constraints function
     if task_type == 'CMD':
-        md_config = config.get('MD', {})
-        constr_file = md_config.get('CONSTRAINTS_FILE', config.get('CONSTRAINTS_FILE', None))
-        constr_name = md_config.get('CONSTRAINTS_FUNC', config.get('CONSTRAINTS_FUNC', None))
-        if 'CONSTRAINTS_FILE' in config or 'CONSTRAINTS_FUNC' in config:
-            warnings.warn(
-                "Top-level `CONSTRAINTS_FILE` and `CONSTRAINTS_FUNC` are deprecated; "
-                "place them under `MD`.",
-                FutureWarning,
-                stacklevel=2,
-            )
-        if constr_file is None:
-            raise ValueError(f"`CONSTRAINTS_FILE` must be specified.")
-        if constr_name is None:
-            raise ValueError(f"`CONSTRAINTS_FUNC` must be specified.")
-        constr_func = load_model(constr_file, constr_name)
         runner.set_constr_func(constr_func)
-        constr_val_name = md_config.get('CONSTRAINTS_VAL_FUNC', None)
-        if constr_val_name is not None:
-            constr_val = load_model(constr_file, constr_val_name)
+        if constr_val is not None:
             runner.set_constr_val(constr_val)
 
     return task_type, runner, udf_model

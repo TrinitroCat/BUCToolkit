@@ -14,6 +14,8 @@ low-level motion engines accept directly; the model side uses
 
 from typing import Any, List
 
+import copy
+
 import torch as th
 
 from BUCToolkit.BatchStructures import Data
@@ -84,10 +86,13 @@ class ImageData(Data):
                 f'`pos` must contain at least one image and one atom, but got '
                 f'{tuple(pos.shape)}.'
             )
+        if atomic_numbers.ndim == 2 and tuple(atomic_numbers.shape) == (1, n_atom) and n_images > 1:
+            atomic_numbers = atomic_numbers.expand(n_images, n_atom)
         if atomic_numbers.ndim != 2 or tuple(atomic_numbers.shape) != (n_images, n_atom):
             raise ValueError(
                 '`atomic_numbers` must have shape '
-                f'({n_images}, {n_atom}), but got {tuple(atomic_numbers.shape)}.'
+                f'({n_images}, {n_atom}) or (1, {n_atom}), but got '
+                f'{tuple(atomic_numbers.shape)}.'
             )
         if cell.ndim != 3 or tuple(cell.shape[-2:]) != (3, 3) or cell.shape[0] not in (1, n_images):
             raise ValueError(
@@ -197,6 +202,37 @@ class ImageData(Data):
             ),
             ptr=th.arange(0, n_images * n_atom + 1, n_atom, device=device),
         )
+
+    _CORE_ATTRS = frozenset({
+        'pos', 'atomic_numbers', 'cell', 'velocity', 'fixed', 'idx',
+        'integral_weights', 'graph',
+    })
+
+    def clone(self):
+        """Return an independent copy, including the template graph.
+
+        Returns:
+            A new :class:`ImageData` whose tensors, names, weights, template
+            graph, and extra attributes do not share storage with this object.
+        """
+        cloned = ImageData(
+            pos=self.pos.clone(),
+            atomic_numbers=self.atomic_numbers.clone(),
+            cell=self.cell.clone(),
+            velocity=None if self.velocity is None else self.velocity.clone(),
+            fixed=None if self.fixed is None else self.fixed.clone(),
+            idx=list(self.idx) if self.idx is not None else None,
+            integral_weights=(
+                None if self.integral_weights is None
+                else self.integral_weights.clone()
+            ),
+            graph=copy.deepcopy(getattr(self, 'graph', None)),
+        )
+        for key, value in self.__dict__.items():
+            if key.startswith('__') or key in self._CORE_ATTRS:
+                continue
+            cloned[key] = copy.deepcopy(value)
+        return cloned
 
     def to(self, device, *keys, **kwargs):
         """Move every tensor attribute (including the template graph) to a device."""

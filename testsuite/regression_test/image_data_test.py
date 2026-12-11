@@ -74,6 +74,30 @@ class ImageDataTest(unittest.TestCase):
         self.assertIs(returned, data)
         self.assertEqual(data.idx, ['image0', 'image1'])
 
+    def test_atomic_numbers_broadcast(self):
+        """A single atomic-number row broadcasts over the image dimension."""
+        pos = th.zeros((2, 3, 3))
+        cell = th.eye(3).expand(2, 3, 3)
+        data = ImageData(
+            pos=pos,
+            atomic_numbers=th.ones((1, 3), dtype=th.long),
+            cell=cell,
+        )
+        self.assertEqual(tuple(data.atomic_numbers.shape), (2, 3))
+
+    def test_clone_is_independent(self):
+        """clone() copies tensors, weights, names, and the template graph."""
+        data = make_image_data(with_template=True)
+        cloned = data.clone()
+        self.assertIsNot(cloned, data)
+        self.assertIsNot(cloned.graph, data.graph)
+        cloned.pos[0, 0, 0] = 99.0
+        cloned.integral_weights[0] = 0.0
+        cloned.idx[0] = 'changed'
+        self.assertNotEqual(float(data.pos[0, 0, 0]), 99.0)
+        self.assertNotEqual(float(data.integral_weights[0]), 0.0)
+        self.assertNotEqual(data.idx[0], 'changed')
+
     def test_invalid_inputs_raise(self):
         """Invalid ranks, shapes, and weight counts are rejected."""
         pos = th.zeros((2, 3, 3))
