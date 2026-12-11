@@ -31,6 +31,7 @@ from BUCToolkit.api.DataLoaders import (
     ISFSPyGDataLoader,
     MACEDataLoader,
     make_blue_moon_points,
+    make_custom_images,
     make_slow_growth_images,
 )
 import BUCToolkit.Preprocessing.load_files as load_files
@@ -286,7 +287,48 @@ def parse_center_input_file(
     data_type = config.get('DATA_TYPE', 'POSCAR').upper()
     data_path = config.get('DATA_PATH', '')
     data_selector = config.get('DATA_NAME_SELECTOR', None)
-    if data_path == '': raise ValueError(f'`DATA_PATH` is not defined.')
+    images_data_path_list = config.get('IMAGES_DATA_PATH_LIST', None)
+    images_data_reader_kwargs = config.get('IMAGES_DATA_READER_KWARGS', None)
+    if images_data_reader_kwargs is None:
+        images_data_reader_kwargs = {}
+    images_weights = config.get('IMAGES_WEIGHTS', None)
+    custom_images = images_data_path_list is not None
+    if custom_images:
+        if task_type != 'CMD':
+            raise ValueError(
+                '`IMAGES_DATA_PATH_LIST` is available only for TASK `CMD`.'
+            )
+        if not isinstance(images_data_path_list, (list, tuple)) or len(images_data_path_list) == 0:
+            raise ValueError(
+                '`IMAGES_DATA_PATH_LIST` must be a non-empty list of paths.'
+            )
+        if any(not isinstance(path, str) for path in images_data_path_list):
+            raise TypeError('Every `IMAGES_DATA_PATH_LIST` entry must be a string.')
+        if (
+                config.get('FSDATA_PATH') is not None
+                or config.get('FSDATA_READER_KWARGS') is not None
+        ):
+            raise ValueError(
+                '`IMAGES_DATA_PATH_LIST` is mutually exclusive with '
+                '`FSDATA_PATH`/`FSDATA_READER_KWARGS`.'
+            )
+        if not isinstance(images_data_reader_kwargs, dict):
+            raise TypeError('`IMAGES_DATA_READER_KWARGS` must be a mapping.')
+        if images_weights is not None:
+            if not isinstance(images_weights, (list, tuple)):
+                raise TypeError('`IMAGES_WEIGHTS` must be a list of numbers.')
+            if len(images_weights) != len(images_data_path_list):
+                raise ValueError(
+                    '`IMAGES_WEIGHTS` must contain one weight per '
+                    f'`IMAGES_DATA_PATH_LIST` entry ({len(images_data_path_list)}), '
+                    f'but got {len(images_weights)}.'
+                )
+    else:
+        if data_path == '': raise ValueError(f'`DATA_PATH` is not defined.')
+        if images_weights is not None:
+            raise ValueError(
+                '`IMAGES_WEIGHTS` requires `IMAGES_DATA_PATH_LIST`.'
+            )
     data_reader_kwargs = config.get('DATA_READER_KWARGS')
     if data_reader_kwargs is None and 'DATA_LOADER_KWARGS' in config:
         data_reader_kwargs = config['DATA_LOADER_KWARGS']
@@ -313,11 +355,49 @@ def parse_center_input_file(
         raise TypeError('`DISP_DATA_READER_KWARGS` must be a mapping.')
     if not isinstance(data_loader_kwargs, dict):
         raise TypeError('`DATA_LOADER_KWARGS` must be a mapping.')
-    source_data: bt.Structures = load_data(data_type, data_path, data_reader_kwargs)
-    selected_indices = _selected_sample_indices(source_data, data_selector)
-    data = source_data[selected_indices]
+    if custom_images:
+        source_data = None
+        selected_indices = None
+        data = None
+    else:
+        source_data: bt.Structures = load_data(data_type, data_path, data_reader_kwargs)
+        selected_indices = _selected_sample_indices(source_data, data_selector)
+        data = source_data[selected_indices]
     is_shuffle = config.get('IS_SHUFFLE', False)
-    if task_type == 'TRAIN':
+    if custom_images:
+        converter = bt.preprocessing.CreateLoadableData(verbose=1)
+        structures = []
+        for path in images_data_path_list:
+            loaded = load_data(data_type, path, images_data_reader_kwargs)
+            items = converter.to_pyg_loader(loaded, labels=None)['data']
+            if len(items) != 1:
+                raise ValueError(
+                    f'`IMAGES_DATA_PATH_LIST` entry {path!r} must contain '
+                    f'exactly one structure, but got {len(items)}.'
+                )
+            structures.append(items[0])
+        run_data = make_custom_images(structures, images_weights)
+        dataset_args = (run_data,)
+        if cmd_scheme == 'BLUE_MOON' and images_weights is None:
+            warnings.warn(
+                'BLUE_MOON custom images were provided without '
+                '`IMAGES_WEIGHTS`; postprocessing must be given the weights '
+                'explicitly.',
+                RuntimeWarning,
+                stacklevel=2,
+            )
+        configured_n_images = md_config.get('N_IMAGES', None)
+        if (
+                configured_n_images is not None
+                and int(configured_n_images) != len(structures)
+        ):
+            warnings.warn(
+                '`N_IMAGES` is ignored for `IMAGES_DATA_PATH_LIST`; using the '
+                f'actual {len(structures)} images.',
+                RuntimeWarning,
+                stacklevel=2,
+            )
+    elif task_type == 'TRAIN':
         # handle the validation set data
         val_set_path = config.get('VAL_SET_PATH', None)
         validation_ratio = config.get('VAL_SPLIT_RATIO', None)

@@ -6,6 +6,7 @@ from .image_data import ImageData
 from .image_data_loader import ImageDataLoader
 from .make_images import (
     make_blue_moon_points,
+    make_custom_images,
     make_neb_points,
     make_slow_growth_images,
 )
@@ -22,4 +23,5 @@ __all__ = [
     'make_blue_moon_points',
     'make_slow_growth_images',
     'make_neb_points',
+    'make_custom_images',
 ]

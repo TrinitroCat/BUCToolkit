@@ -14,6 +14,8 @@ and ``N_IMAGES`` configuration.
 
 from typing import Any, Callable, Dict, List, Sequence
 
+import warnings
+
 import numpy as np
 import torch as th
 
@@ -380,8 +382,176 @@ def make_neb_points(
     return {'data': images}
 
 
+def _structure_cell(data: Any) -> th.Tensor:
+    """Return one structure's cell as ``(3, 3)``."""
+    cell = getattr(data, 'cell', None)
+    if cell is None:
+        return th.zeros((3, 3), dtype=th.float32)
+    cell = th.as_tensor(cell)
+    if cell.ndim == 3:
+        if cell.shape[0] != 1:
+            raise ValueError(
+                f'Each structure must contain one cell, but got {tuple(cell.shape)}.'
+            )
+        cell = cell[0]
+    if cell.ndim != 2 or tuple(cell.shape) != (3, 3):
+        raise ValueError(
+            f'`cell` must have shape (3, 3) or (1, 3, 3), but got '
+            f'{tuple(cell.shape)}.'
+        )
+    return cell
+
+
+def _structure_vector(data: Any, name: str, n_atom: int) -> th.Tensor | None:
+    """Return one structure's velocity or fixation mask as ``(n_atom, 3)``."""
+    value = getattr(data, name, None)
+    if value is None:
+        return None
+    value = th.as_tensor(value)
+    if name == 'fixed' and value.ndim == 1:
+        if value.numel() != n_atom:
+            raise ValueError(
+                f'`fixed` has {value.numel()} entries, but the coordinates '
+                f'contain {n_atom} atoms.'
+            )
+        value = value.unsqueeze(-1).expand(n_atom, 3)
+    if value.ndim == 3:
+        if value.shape[0] != 1:
+            raise ValueError(
+                f'`{name}` must contain one structure, but got '
+                f'{tuple(value.shape)}.'
+            )
+        value = value[0]
+    if value.ndim != 2 or tuple(value.shape) != (n_atom, 3):
+        raise ValueError(
+            f'`{name}` must have shape (n_atom, 3) or (1, n_atom, 3), but got '
+            f'{tuple(value.shape)}.'
+        )
+    return value
+
+
+def make_custom_images(
+        structures: Sequence[Any] | Any,
+        integral_weights: Sequence[float] | th.Tensor | None = None,
+        *,
+        device: str | th.device = 'cpu',
+) -> Dict[str, List[ImageData]]:
+    """Build one image set from explicitly provided structures.
+
+    The structures are used in the supplied order. Atom counts must agree;
+    element types and order are preserved per image, and a mismatch only emits
+    a warning because special alchemical-style inputs may be intentional.
+
+    Args:
+        structures: One structure or a sequence of structures. Every structure
+            provides ``pos`` and ``atomic_numbers``, and optionally ``cell``,
+            ``velocity``, ``fixed``, and ``idx``.
+        integral_weights: Optional final integration weights, one per
+            structure. They are used verbatim.
+        device: Device of the returned image data.
+
+    Returns:
+        ``{'data': [ImageData, ...]}`` containing exactly one image set.
+
+    Raises:
+        TypeError: If an input is not a structure or a sequence.
+        ValueError: If no structure is supplied, atom counts disagree, mixed
+            velocity/fixation metadata are supplied, or the weight count is
+            inconsistent.
+    """
+    structs = _as_sequence(structures, 'structures')
+    n_atom = int(_structure_pos(structs[0]).shape[0])
+    has_velocity = [getattr(data, 'velocity', None) is not None for data in structs]
+    has_fixed = [getattr(data, 'fixed', None) is not None for data in structs]
+    if any(has_velocity) and not all(has_velocity):
+        raise ValueError(
+            'Every custom image must either provide `velocity` or omit it.'
+        )
+    if any(has_fixed) and not all(has_fixed):
+        raise ValueError(
+            'Every custom image must either provide `fixed` or omit it.'
+        )
+
+    poses: List[th.Tensor] = []
+    atomic_number_rows: List[th.Tensor] = []
+    cells: List[th.Tensor] = []
+    velocities: List[th.Tensor] = []
+    fixation: List[th.Tensor] = []
+    idx: List[str] = []
+    for index, data in enumerate(structs):
+        X = _structure_pos(data)
+        if int(X.shape[0]) != n_atom:
+            raise ValueError(
+                f'Custom image {index} has {X.shape[0]} atoms, but the first '
+                f'image has {n_atom} atoms.'
+            )
+        poses.append(X)
+        atomic_numbers = getattr(data, 'atomic_numbers', None)
+        if atomic_numbers is None:
+            raise ValueError('Every custom image must expose `atomic_numbers`.')
+        atomic_numbers = th.as_tensor(atomic_numbers).reshape(-1)
+        if atomic_numbers.numel() != n_atom:
+            raise ValueError(
+                f'Custom image {index} has {atomic_numbers.numel()} atomic '
+                f'numbers but {n_atom} atoms.'
+            )
+        atomic_number_rows.append(atomic_numbers)
+        cells.append(_structure_cell(data))
+        if all(has_velocity):
+            velocities.append(_structure_vector(data, 'velocity', n_atom))
+        if all(has_fixed):
+            fixation.append(_structure_vector(data, 'fixed', n_atom))
+        base = getattr(data, 'idx', None)
+        if base is None:
+            base = getattr(data, 'sid', f'Untitled{index}')
+        if isinstance(base, (list, tuple)):
+            base = base[0] if len(base) == 1 else str(base)
+        idx.append(str(base))
+
+    if any(not th.equal(atomic_number_rows[0], row) for row in atomic_number_rows[1:]):
+        warnings.warn(
+            'Element types or order differ across the explicit custom images; '
+            'the per-image element rows are preserved.',
+            RuntimeWarning,
+            stacklevel=2,
+        )
+
+    pos = th.stack(poses)
+    atomic_numbers = th.stack(atomic_number_rows)
+    cell = th.stack(cells)
+    velocity = th.stack(velocities) if all(has_velocity) else None
+    fixed = th.stack(fixation) if all(has_fixed) else None
+    graph = pygBatch.from_data_list(structs, exclude_keys=['batch', 'ptr'])
+    graph.pos = pos.reshape(-1, 3).contiguous()
+    graph.cell = cell
+
+    weights = None
+    if integral_weights is not None:
+        weights = th.as_tensor(integral_weights, dtype=th.float64)
+        if weights.ndim != 1 or weights.numel() != len(structs):
+            raise ValueError(
+                '`integral_weights` must contain one weight per custom image '
+                f'({len(structs)}), but got {tuple(weights.shape)}.'
+            )
+        if not bool(th.all(th.isfinite(weights))):
+            raise ValueError('`integral_weights` must be finite.')
+
+    image = ImageData(
+        pos=pos,
+        atomic_numbers=atomic_numbers,
+        cell=cell,
+        velocity=velocity,
+        fixed=fixed,
+        idx=idx,
+        integral_weights=weights,
+        graph=graph,
+    ).to(device)
+    return {'data': [image]}
+
+
 __all__ = [
     'make_blue_moon_points',
     'make_slow_growth_images',
     'make_neb_points',
+    'make_custom_images',
 ]
