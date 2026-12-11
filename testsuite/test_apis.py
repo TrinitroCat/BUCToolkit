@@ -20,8 +20,8 @@ from BUCToolkit.Preprocessing.preprocessing import CreatePygData
 from BUCToolkit.api.DataLoaders import (
     ImageDataLoader,
     PyGDataLoader,
-    ISFSPyGDataLoader,
     make_blue_moon_points,
+    make_neb_points,
     make_slow_growth_images,
 )
 from BUCToolkit.api.Trainer import Trainer
@@ -577,11 +577,15 @@ def run_api_tests(
         feat_neb.read(os.listdir(outcar_dir)[0:1], n_core=2)
         data_neb_list = CreatePygData(0).feat2data_list(feat_neb, n_core=2)
 
-        neb_data = {'dataIS': data_neb_list[0:3], 'dataFS': data_neb_list[-3:]}
+        neb_data = make_neb_points(
+            data_neb_list[0:3],
+            data_neb_list[-3:],
+            n_intermediate=3,
+        )
         _write_neb_inp(neb_inp, batch_size=1, device=device, output_dir=neb_log_dir, chk_dir=log_dir)
         runner_neb = ClimbingImageNudgedElasticBand(neb_inp)
         runner_neb.set_dataset(neb_data)
-        runner_neb.set_dataloader(ISFSPyGDataLoader, )
+        runner_neb.set_dataloader(ImageDataLoader)
         runner_neb.run(GNNLJDirectionalEAM)
         print(f'  NEB: 2 bands OK')
 

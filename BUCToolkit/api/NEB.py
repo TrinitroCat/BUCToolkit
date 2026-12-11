@@ -15,11 +15,10 @@ import torch as th
 from torch import nn
 
 from BUCToolkit.BatchOptim.TS.CI_NEB import CI_NEB
-from BUCToolkit.utils._CheckModules import check_module
 from ._io import _BaseAPI, _Model_Wrapper_dgl
 from BUCToolkit.utils._print_formatter import FLOAT_ARRAY_FORMAT
 from BUCToolkit.utils.AtomSelector import atom_fix_selector
-from BUCToolkit.BatchStructures import Batch
+from BUCToolkit.api.DataLoaders.image_data import unpack_image_data
 
 
 class ClimbingImageNudgedElasticBand(_BaseAPI):
@@ -33,7 +32,8 @@ class ClimbingImageNudgedElasticBand(_BaseAPI):
 
     Input file parameters: (Under the section `MD` in input files)
         ALGO: Literal['CI-NEB'] = 'CI-NEB', the algorithm to use (now only supports CI-NEB).
-        N_IMAGES: int, the image number of NEB.
+        N_IMAGES: int, the number of intermediate images. The image set must
+                contain N_IMAGES + 2 images, including both endpoints.
         SPRING_CONST: float = 1, the elastic (spring) constant.
         OPTIMIZER: Literal['FIRE'] = 'FIRE', the optimizer to use (now only support FIRE).
         OPTIMIZER_CONFIGS: Optional[Dict[str, Any]] = None, other kwargs of optimizer.
@@ -110,12 +110,10 @@ class ClimbingImageNudgedElasticBand(_BaseAPI):
                 _model.load_state_dict(_chk_model_param, strict=False)
             else:
                 _model.load_state_dict(self.param, self.is_strict, self.is_assign)
-            epoch_now = _chk_train_state['epoch']
         elif self.START == 'from_scratch' or self.START == 0:
             self.logger.warning(
                 'WARNING: The model was not read the trained parameters from checkpoint file. I HOPE YOU KNOW WHAT YOU ARE DOING!'
             )
-            epoch_now = 0
             if self.param is not None:
                 _model.load_state_dict(self.param, self.is_strict, self.is_assign)
         else:
@@ -123,12 +121,12 @@ class ClimbingImageNudgedElasticBand(_BaseAPI):
         # model vars
         _model = _model.to(self.DEVICE)
 
-        # preprocessing data # TODO
+        # preprocessing data
         if self._data_loader is None: raise RuntimeError('Please Set the DataLoader.')
         if not self._has_load_data: raise RuntimeError('Please Set the Data to Predict.')
 
         # initialize
-        self.n_samp = len(self.TRAIN_DATA['dataIS'])  # sample number
+        self.n_samp = len(self.TRAIN_DATA.get('data', []))  # sample number
         self.n_batch = math.ceil(self.n_samp / self.BATCH_SIZE)  # total batch number per epoch
 
         neb_ops = None
@@ -139,68 +137,11 @@ class ClimbingImageNudgedElasticBand(_BaseAPI):
 
             time_tol = time.perf_counter()
             _model.eval()
-            # MAIN LOOP
-            # define the model wrapper & batch size getter & cell vector getter for different data type
-            if self.data_type == 'pyg':
-                _pyg = check_module('torch_geometric.data')
-                if _pyg is not None:
-                    import torch_geometric.data as _pyg
-                    self.pygBatch = _pyg.Batch
-                else:
-                    #ImportError('The method is unavailable because the `torch-geometric` cannot be imported.')
-                    self.pygBatch = Batch
-
-                model_wrap = self._build_model_wrapper(_model, hyperparam=hyperparam)
-                def get_indx(data):
-                    _indx = getattr(data, 'idx', None)
-                    # To correctly manage the names after NEB opt. There names will be [[`idx`], [`idx`], ...] (repeat N_images times).
-                    if (_indx is not None) and isinstance(_indx[0], list):
-                        _indx = [_[0] + f'_{iii}' for iii, _ in enumerate(_indx)]
-
-                    return _indx
-
-                def get_batch_size(data):
-                    return len(data)
-
-                def get_batch_indx(data):
-                    batch = getattr(data, 'batch', None)
-                    if batch is not None:
-                        n_batch_ = th.bincount(batch).tolist()
-                    else:
-                        n_batch_ = [len(dat.pos) for dat in data.to_data_list()]
-                    return n_batch_
-
-                def get_cell_vec(data):
-                    return data.cell.numpy(force=True)
-
-                def get_atomic_number(data):
-                    return data.atomic_numbers.unsqueeze(0)
-
-                def get_fixed_mask(data):
-                    mask = getattr(data, 'fixed', None)
-                    if mask is not None:
-                        mask = mask.unsqueeze(0)
-                    return mask
-
-                def rebatched_graph(single_graph, N_images):
-                    """ expand batches """
-                    graph = self.pygBatch.from_data_list([single_graph] * (N_images + 2), exclude_keys=['batch', 'ptr'])
-                    return graph
-
-            else:
-                model_wrap = self._build_model_wrapper(_model, hyperparam=hyperparam)
-                raise NotImplementedError  # TODO <<<<
-                def get_batch_size(data):
-                    return data.num_nodes('atom')
-
-                def get_cell_vec(data):
-                    return data.nodes['cell'].data['cell'].numpy(force=True)
-
-                def get_atomic_number(data):
-                    return data.nodes['atom'].data['Z'].unsqueeze(0).tolist()
-
-                def get_fixed_mask(data):
-                    return data.nodes['atom'].data.get('fix', None)
+            if self.data_type != 'pyg':
+                raise NotImplementedError(
+                    'NEB currently supports only `pyg` graph data.'
+                )
+            model_wrap = self._build_model_wrapper(_model, hyperparam=hyperparam)
 
             # Instantiate NEB ALGO class
             neb_ops = self.NEB_ALGO(**self.NEB_config)
@@ -211,132 +152,83 @@ class ClimbingImageNudgedElasticBand(_BaseAPI):
                     mode='a',
                     cache_size=4096,
                 )
-            if ('dataIS' not in self.TRAIN_DATA) or ('dataFS' not in self.TRAIN_DATA):
-                raise ValueError('Invalid `TRAIN_DATA`, which requires keys of "dataIS" and "dataFS" but could not be found.')
-            val_set: Any = self._data_loader(self.TRAIN_DATA, self.BATCH_SIZE, self.DEVICE, **self._data_loader_configs)
-            if getattr(val_set, '_LOADER_TYPE', None) != 'ISFS':
-                __err_msg = f'Data loader of ConstrainedMolecularDynamics requires ISFS, but got {getattr(val_set, '_LOADER_TYPE', None)}'
-                if self.VERBOSE: self.logger.error(__err_msg)
-                raise ValueError(__err_msg)
-            n_c = 1  # running batch now
-            for dataIS, dataFS in val_set:
-                try:
-                    # get basic information of IS.
-                    batch_size = get_batch_size(dataIS)
-                    cells = get_cell_vec(dataIS)
-                    # Check Batch
-                    if batch_size != get_batch_size(dataFS):
-                        __err_msg = f'The batch size of {dataIS} and {dataFS} do not match: {get_batch_size(dataIS)} != {get_batch_size(dataFS)}'
-                        if self.VERBOSE: self.logger.error(__err_msg)
-                        raise RuntimeError(__err_msg)
-                    if batch_size <= 0:
-                        if self.VERBOSE: self.logger.info(f'An empty batch occurred. Skipped.')
-                        continue
-                    elif batch_size > 1:
-                        if self.VERBOSE: self.logger.error(f'Constrained MD do not support batched calculation yet. You should set BATCH_SIZE to 1.')
-                        raise RuntimeError(f'Constrained MD do not support batched calculation yet. You should set BATCH_SIZE to 1.')
-                    if self.data_type == 'pyg':
-                        batch_indx = get_batch_indx(dataIS)
-                        _check_batch_indx = get_batch_indx(dataFS)
-                    elif self.data_type == 'dgl':
-                        batch_indx = dataIS.batch_num_nodes('atom')
-                        _check_batch_indx = dataFS.batch_num_nodes('atom')
-                    else:
-                        raise RuntimeError(f'Data type {self.data_type} is not supported.')
-                    # NEB
-                    if self.VERBOSE > 0:
-                        self.logger.info('*' * 89)
-                        self.logger.info(f'Running Batch {n_c}.')
-                        self.logger.info(f'Structure names: {get_indx(dataIS)}\n')
-                        cell_str = np.array2string(
-                            cells, **FLOAT_ARRAY_FORMAT
-                        ).replace("[", " ").replace("]", " ")  # TODO, Now it supports pygData and DGLGraph.
-                        self.logger.info(f'Cell Vectors:\n{cell_str}')
-                        self.logout_element_information(get_atomic_number(dataIS), [batch_indx[0]] * (self.N_IMAGES + 2))  # n_images + 2 endpoints
 
-                    # check atom numbers
-                    for _, __ in enumerate(batch_indx):
-                        if __ != _check_batch_indx[_]:
-                            __err_msg = f'The atom numbers of {_}-th sample do not match: {__} != {_check_batch_indx[_]}'
-                            if self.VERBOSE > 0: self.logger.error(__err_msg)
-                            raise RuntimeError(__err_msg)
+            val_set: Any = self._data_loader(
+                self.TRAIN_DATA, self.BATCH_SIZE, self.DEVICE,
+                **self._data_loader_configs
+            )
+            if getattr(val_set, '_LOADER_TYPE', None) != 'IMAGES':
+                raise ValueError(
+                    'NEB requires a loader with `_LOADER_TYPE = "IMAGES"`, '
+                    f'but got {getattr(val_set, "_LOADER_TYPE", None)!r}.'
+                )
 
-                    # initial atom coordinates
-                    if self.data_type == 'pyg':
-                        X_is = dataIS.pos
-                        X_fs = dataFS.pos
-                    else:
-                        X_is = dataIS.nodes['atom'].data['pos']
-                        X_fs = dataFS.nodes['atom'].data['pos']
-                    if X_is.ndim == 3:
-                        X_is.squeeze_(0)
-                        X_fs.squeeze_(0)
-                    if (X_is.ndim != 2) or (X_is.shape != X_fs.shape):
-                        raise ValueError(
-                            f"Expected X_is and X_fs have the same shape with 2 dimensions (N, D), but got {X_is.shape} and {X_fs.shape}."
+            n_c = 1
+            for sample in val_set:
+                (
+                    X, element_rows, cell, velocity, fixed, idx, graph, _weights,
+                ) = unpack_image_data(sample, self.DEVICE)
+                if int(X.shape[0]) != self.N_IMAGES + 2:
+                    raise ValueError(
+                        f'`N_IMAGES` is {self.N_IMAGES}, so the image set must '
+                        f'contain {self.N_IMAGES + 2} images including both '
+                        f'endpoints, but got {X.shape[0]}.'
+                    )
+                X_init = X[0].contiguous()
+                X_fin = X[-1].contiguous()
+
+                if self.FIXATIONS is not None:
+                    fixed_atom_tensor = th.ones_like(X_init, dtype=th.int8)
+                    origin_elem_tensor = th.as_tensor(element_rows[0])
+                    for fix_info in self.fixation_resolve():
+                        fixed_atom_tensor = atom_fix_selector(
+                            fixed_atom_tensor,
+                            origin_elem_tensor,
+                            X_init,
+                            **fix_info
                         )
+                elif fixed is not None:
+                    fixed_atom_tensor = fixed[0].contiguous()
+                else:
+                    fixed_atom_tensor = None
 
-                    # rebatch data
-                    origin_elem_tensor = get_atomic_number(dataIS).squeeze(0)
-                    # creat fixation
-                    if self.FIXATIONS is not None:
-                        fixed_atom_tensor = th.ones_like(X_is, dtype=th.int8)
-                        fix_list = self.fixation_resolve()
-                        for fix_info in fix_list:
-                            fixed_atom_tensor = atom_fix_selector(
-                                fixed_atom_tensor,
-                                origin_elem_tensor,
-                                X_is,
-                                **fix_info
-                            )
-                        fixed_atom_tensor = fixed_atom_tensor.repeat((self.N_IMAGES, 1))
-                    else:
-                        fixed_atom_tensor = get_fixed_mask(dataIS)
-                    if fixed_atom_tensor.ndim == 3:
-                        fixed_atom_tensor.squeeze_(0)
-                    if fixed_atom_tensor.ndim != 2:
-                        raise ValueError(f"Expected `fixed_atom_tensor.ndim` to be 2, but got {fixed_atom_tensor.ndim}.")
-                    dataIS = rebatched_graph(dataIS, self.N_IMAGES)
-                    image_batch_indices = get_batch_indx(dataIS)
-                    image_atomic_numbers = get_atomic_number(dataIS).reshape(-1)
-                    atomic_number_rows = [
-                        numbers.tolist()
-                        for numbers in th.split(image_atomic_numbers, image_batch_indices)
-                    ]
-                    neb_ops.Optimizer.set_system_info(
-                        get_cell_vec(dataIS),
-                        atomic_number_rows,
-                    )
+                if self.VERBOSE > 0:
+                    self.logger.info('*' * 89)
+                    self.logger.info(f'Running Batch {n_c}.')
+                    self.logger.info(f'Structure names: {idx}\n')
+                    cell_str = np.array2string(
+                        cell.numpy(force=True), **FLOAT_ARRAY_FORMAT
+                    ).replace("[", " ").replace("]", " ")
+                    self.logger.info(f'Cell Vectors:\n{cell_str}')
 
-                    # run
-                    _energy, _X, out_grad = neb_ops.run(
-                        model_wrap.Energy,
-                        X_is,
-                        X_fs,
-                        grad_func=model_wrap.Grad,
-                        func_args=(dataIS,), grad_func_args=(dataIS,),
-                        is_grad_func_contain_y=False,
-                        require_grad=self.require_grad,
-                        output_grad = True,
-                        fixed_atom_tensor=fixed_atom_tensor,
-                    )
-                    _energy.detach_()
-                    _X.detach_()
-                    out_grad.detach_()
+                neb_ops.Optimizer.set_system_info(
+                    cell.numpy(force=True),
+                    element_rows,
+                )
+                _energy, _X, out_grad = neb_ops.run(
+                    model_wrap.Energy,
+                    X_init,
+                    X_fin,
+                    grad_func=model_wrap.Grad,
+                    func_args=(graph,), grad_func_args=(graph,),
+                    is_grad_func_contain_y=False,
+                    require_grad=self.require_grad,
+                    output_grad=True,
+                    fixed_atom_tensor=fixed_atom_tensor,
+                    X_pnts=X,
+                )
+                _energy.detach_()
+                _X.detach_()
+                out_grad.detach_()
 
-                    # Print info
-                    if self.VERBOSE > 0:
-                        self.logger.info(f'Batch {n_c} done.')
-                    n_c += 1
+                if self.VERBOSE > 0:
+                    self.logger.info(f'Batch {n_c} done.')
+                n_c += 1
 
-                except Exception as e:
-                    self.logger.warning(f'WARNING: An error occurred in {n_c}th batch. Error: {e}.')
-                    if self.VERBOSE > 0:
-                        excp = traceback.format_exc()
-                        self.logger.warning(f"Traceback:\n{excp}")
-                    n_c += 1
-
-            if self.VERBOSE: self.logger.info(f'NEB Search Done. Total Time: {time.perf_counter() - time_tol:<.4f}')
+            if self.VERBOSE:
+                self.logger.info(
+                    f'NEB Search Done. Total Time: {time.perf_counter() - time_tol:<.4f}'
+                )
 
         except Exception as e:
             if th.cuda.is_available(): th.cuda.synchronize()

@@ -28,10 +28,10 @@ import BUCToolkit.api as api
 from BUCToolkit.api.DataLoaders import (
     ImageDataLoader,
     PyGDataLoader,
-    ISFSPyGDataLoader,
     MACEDataLoader,
     make_blue_moon_points,
     make_custom_images,
+    make_neb_points,
     make_slow_growth_images,
 )
 import BUCToolkit.Preprocessing.load_files as load_files
@@ -445,7 +445,14 @@ def parse_center_input_file(
         _validate_paired_structures(source_data, fs_data, 'FSDATA_PATH')
         fs_data = fs_data[selected_indices]
         converter = bt.preprocessing.CreateLoadableData(verbose=1)
-        run_data = converter.to_isfs_pyg_loader(data, fs_data)
+        is_data_list = converter.to_pyg_loader(data, labels=None)['data']
+        fs_data_list = converter.to_pyg_loader(fs_data, labels=None)['data']
+        n_intermediate = config.get('NEB', {}).get('N_IMAGES', 1)
+        run_data = make_neb_points(
+            is_data_list,
+            fs_data_list,
+            n_intermediate,
+        )
         dataset_args = (run_data,)
 
     elif task_type == 'CMD' and cmd_scheme == 'BLUE_MOON':
@@ -537,7 +544,7 @@ def parse_center_input_file(
         from BUCToolkit.api.DataLoaders import ExtProcDataLoader
         dataloader = ExtProcDataLoader
     elif task_type == 'NEB':
-        dataloader = ISFSPyGDataLoader
+        dataloader = ImageDataLoader
     elif task_type == 'CMD':
         dataloader = ImageDataLoader
     elif model_type == 'mace' and task_type == 'TRAIN':
@@ -555,10 +562,8 @@ def parse_center_input_file(
             **model_wrapper_config_override,
         }
     runner.set_dataset(*dataset_args, )  # type: ignore
-    if dataloader is ISFSPyGDataLoader:
+    if task_type in ('CMD', 'NEB'):
         dataloader_config = {}
-    elif task_type == 'CMD':
-        dataloader_config = {'shuffle': False}
     else:
         dataloader_config = {'shuffle': is_shuffle}
     runner.set_dataloader(dataloader, {**data_loader_kwargs, **dataloader_config})

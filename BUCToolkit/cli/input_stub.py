@@ -124,7 +124,7 @@ CONFIG_STUB = {
     # NEB transition state
     "NEB": {
         "ALGO": ("CI-NEB", str, "NEB algorithm. Options: CI-NEB"),
-        "N_IMAGES": (7, int, "number of images for CI-NEB calculation"),
+        "N_IMAGES": (7, int, "number of intermediate images for CI-NEB; the image set contains N_IMAGES + 2 images including both endpoints"),
         "SPRING_CONST": (5.0, float, "spring constant for NEB"),
         "OPTIMIZER": ("FIRE", str, "optimizer for CI-NEB. Currently only FIRE supported"),
         "STEPLENGTH": (0.2, float, "initial step length for optimizer"),

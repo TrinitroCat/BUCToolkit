@@ -15,6 +15,7 @@ import torch as th
 from torch import nn
 
 from BUCToolkit.BatchMD import NVE, NVT
+from BUCToolkit.api.DataLoaders.image_data import unpack_image_data
 from ._io import _BaseAPI, _LoggingEnd, _Model_Wrapper_dgl
 from BUCToolkit.utils._print_formatter import FLOAT_ARRAY_FORMAT
 
@@ -238,126 +239,8 @@ class ConstrainedMolecularDynamics(_BaseAPI):
 
     @staticmethod
     def _unpack_image_data(sample, device):
-        """Normalize one ``ImageData`` sample for the low-level engine.
-
-        Args:
-            sample: Image data object exposing ``pos``, ``atomic_numbers``,
-                ``cell``, ``velocity``, ``fixed``, ``idx``, ``flat_graph``, and
-                ``integral_weights``.
-            device: Target device for the returned tensors.
-
-        Returns:
-            A tuple ``(X, element_rows, cell, velocity, fixed, idx, graph,
-            weights)``. ``X`` has shape ``(n_images, n_atom, 3)`` and
-            ``element_rows`` contains one atomic-number row per image.
-
-        Raises:
-            ValueError: If ranks, leading dimensions, or the image count are
-                inconsistent.
-        """
-        if not hasattr(sample, 'pos'):
-            raise TypeError(
-                f'Each image set must expose `pos`, but got {type(sample)}.'
-            )
-        X = th.as_tensor(sample.pos, device=device)
-        if X.ndim != 3 or X.shape[-1] != 3:
-            raise ValueError(
-                f'`pos` must have shape (n_images, n_atom, 3), but got '
-                f'{tuple(X.shape)}.'
-            )
-        n_images, n_atom = int(X.shape[0]), int(X.shape[1])
-        if n_images <= 0 or n_atom <= 0:
-            raise ValueError(
-                f'`pos` must contain at least one image and one atom, but got '
-                f'{tuple(X.shape)}.'
-            )
-
-        atomic_numbers = th.as_tensor(sample.atomic_numbers, device=device)
-        if (
-                atomic_numbers.ndim == 2
-                and tuple(atomic_numbers.shape) == (1, n_atom)
-                and n_images > 1
-        ):
-            atomic_numbers = atomic_numbers.expand(n_images, n_atom)
-        if atomic_numbers.ndim != 2 or tuple(atomic_numbers.shape) != (n_images, n_atom):
-            raise ValueError(
-                f'`atomic_numbers` must have shape ({n_images}, {n_atom}) or '
-                f'(1, {n_atom}), but got {tuple(atomic_numbers.shape)}.'
-            )
-
-        cell = th.as_tensor(sample.cell, device=device)
-        if cell.ndim == 2:
-            cell = cell.unsqueeze(0)
-        if (
-                cell.ndim != 3
-                or tuple(cell.shape[-2:]) != (3, 3)
-                or cell.shape[0] not in (1, n_images)
-        ):
-            raise ValueError(
-                '`cell` must have shape (n_images, 3, 3) or (1, 3, 3), but got '
-                f'{tuple(cell.shape)}.'
-            )
-        if cell.shape[0] == 1 and n_images > 1:
-            cell = cell.expand(n_images, 3, 3)
-
-        def _normalize_vector(name, value):
-            if value is None:
-                return None
-            value = th.as_tensor(value, device=device)
-            if value.ndim == 2:
-                value = value.unsqueeze(0)
-            if (
-                    value.ndim != 3
-                    or tuple(value.shape[-2:]) != (n_atom, 3)
-                    or value.shape[0] not in (1, n_images)
-            ):
-                raise ValueError(
-                    f'`{name}` must have shape (n_images, n_atom, 3) or '
-                    f'(1, n_atom, 3), but got {tuple(value.shape)}.'
-                )
-            if value.shape[0] == 1 and n_images > 1:
-                value = value.expand(n_images, n_atom, 3)
-            return value
-
-        velocity = _normalize_vector('velocity', sample.velocity)
-        fixed = _normalize_vector('fixed', sample.fixed)
-
-        idx = list(sample.idx) if sample.idx is not None else [
-            f'Untitled{i}' for i in range(n_images)
-        ]
-        if len(idx) != n_images:
-            raise ValueError(
-                f'`idx` must contain {n_images} names, but got {len(idx)}.'
-            )
-
-        if not hasattr(sample, 'flat_graph'):
-            raise TypeError(
-                'Each image set must provide `flat_graph()` for model input.'
-            )
-        graph = sample.flat_graph()
-
-        weights = sample.integral_weights
-        if weights is not None:
-            weights = th.as_tensor(weights, device=device)
-            if weights.ndim != 1 or weights.numel() != n_images:
-                raise ValueError(
-                    '`integral_weights` must be one-dimensional with one weight '
-                    f'per image ({n_images}), but got '
-                    f'{tuple(weights.shape)}.'
-                )
-            if not bool(th.all(th.isfinite(weights))):
-                raise ValueError('`integral_weights` must be finite.')
-
-        return (
-            X,
-            atomic_numbers.tolist(),
-            cell,
-            velocity,
-            fixed,
-            idx,
-            graph,
-            weights,
-        )
+        """Normalize one ``ImageData`` sample for the low-level engine."""
+        return unpack_image_data(sample, device)
 
     def _run_images(self, mole_dynam, model_wrap) -> None:
         """Run every explicit image set through the constrained-MD engine.
