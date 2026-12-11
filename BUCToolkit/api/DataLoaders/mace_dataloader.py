@@ -13,19 +13,13 @@ from typing import Any, Dict, List, Mapping, Self, Tuple, Literal, Sequence
 import numpy as np
 import torch as th
 
-from BUCToolkit.utils._CheckModules import check_module
 from BUCToolkit.BatchStructures import Batch
 from BUCToolkit.utils.model_wrappers.MACE_model_wrapper import (
     MACEDataAdapter,
     _require_mace,
 )
 
-# check modules
-_pyg = check_module('torch_geometric.data')
-if _pyg is not None:
-    pygBatch = _pyg.Batch
-else:
-    pygBatch = Batch
+pygBatch = Batch
 
 
 # Sentinel put into the prefetch queue after the last structure.  ``None`` is a
