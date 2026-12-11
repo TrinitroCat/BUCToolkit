@@ -98,13 +98,23 @@ class CellOpt:
                     f'`{_kind}_quantities` requests Stress but omits X_grad/Force, which is '
                     f'needed to recover it from the joint gradient.'
                 )
+        # The log conversion rewrites X_grad/Force starting from the joint X, so X must
+        # travel in the same selection.
+        if (
+                ('X_grad' in native_log_quantities or 'Force' in native_log_quantities)
+                and 'X' not in native_log_quantities
+        ):
+            raise ValueError(
+                '`log_quantities` selects X_grad/Force but omits X, which is needed to '
+                'recover the Cartesian quantities from the joint variables.'
+            )
         object.__setattr__(
             self,
             "_opt",
             self._opt_cls(
                 iter_scheme=iter_scheme,
                 E_threshold=E_threshold,
-                F_threshold=F_threshold,
+                F_threshold=th.inf,  # Here to prohibit the joint variable grad check
                 maxiter=maxiter,
                 linesearch=linesearch,
                 linesearch_maxiter=linesearch_maxiter,
@@ -120,6 +130,7 @@ class CellOpt:
             )
         )
         self.Stress_threshold = Stress_threshold
+        self.Cartesian_Force_threshold = F_threshold
 
         self.cell_indx = None
         self.coo_indx = None
@@ -138,6 +149,9 @@ class CellOpt:
         # batch state has been updated
         self._orig_update_batch: Callable | None = None
         self._orig_line_search_update: Callable | None = None
+        # Cartesian force maximum of the current step, filled by `_update_algo_batches`
+        # and consumed by the log conversion
+        self._force_eps: th.Tensor | None = None
         # cache of the last joint-point conversion, filled by the augmented objective
         self.__cache_Z: th.Tensor | None = None
         self.__cache_cell: th.Tensor | None = None
@@ -491,13 +505,18 @@ class CellOpt:
 
         Note:
             `dE/df = dE/dX A^T` for the fractional coordinates, so `dE/dX = dE/df A^{-T}`.
+            The cached index tensors live on the optimiser device while the log/dump
+            consumers pass CPU snapshots, so they are moved to the input device here.
         """
         # dE/dX = dE/df A^{-T}, i.e. X A^T = dE/df solved from the right
-        grad_frac = joint_grad.index_select(1, self.coo_indx)  # (B, N, 3) or (1, sumN, 3)
+        _device = joint_grad.device
+        grad_frac = joint_grad.index_select(1, self.coo_indx.to(_device))  # (B, N, 3) or (1, sumN, 3)
         if self._coo_batch_scatter is None:  # regular batch
             return th.linalg.solve_ex(cell_vec.mT, grad_frac, left=False)[0]  # (B, N, 3)
         else:
-            cells_ex = cell_vec.index_select(0, self._coo_batch_scatter)  # (sumN, 3, 3)
+            cells_ex = cell_vec.index_select(
+                0, self._coo_batch_scatter.to(cell_vec.device)
+            )  # (sumN, 3, 3)
             return th.linalg.solve_ex(
                 cells_ex.mT, grad_frac[0].unsqueeze(1), left=False
             )[0].squeeze(1).unsqueeze(0)  # (1, sumN, 3)
@@ -565,9 +584,12 @@ class CellOpt:
                 -1.,
                 out_size=int(self._opt.n_true_batch),
             )
+        # keep the Cartesian force maximum for the log consumer, which otherwise prints
+        # the base loop's maximum over the joint gradient
+        self._force_eps = force_eps.detach()
         stress_eps = th.amax(th.abs(stress), dim=(-2, -1))
         self._opt._extra_converge_mask = (
-                (force_eps < self.F_threshold) & (stress_eps < self.Stress_threshold)
+                (force_eps < self.Cartesian_Force_threshold) & (stress_eps < self.Stress_threshold)
         )
 
     def _full_batch_tail(self) -> Tuple[th.Tensor | None, th.Tensor]:
@@ -583,70 +605,75 @@ class CellOpt:
             self.Q,
         )
 
-    def _select_batch_tail(self, args: Tuple, mask: th.Tensor) -> Tuple:
-        """
-        Filter the trailing batch state of an objective argument tuple.
-
-        Args:
-            args: the positional arguments, whose last entry is the batch state.
-            mask: Boolean Tensor(n_structure,), selecting the retained samples.
-
-        Returns:
-            The arguments with the batch state restricted to the retained samples.
-        """
-        if len(args) == 0:
-            return args
-        joint_counts, rotators = args[-1]
-        if joint_counts is None:
-            batch_tail = (None, rotators[mask])
-        else:
-            batch_tail = (joint_counts[mask], rotators[mask])
-        return tuple(args[:-1]) + (batch_tail,)
-
     def _update_batch(self, mask, func_args, func_kwargs, grad_func_args, grad_func_kwargs):
         """
-        Update the trailing batch state, then hand the arguments to the previous updater.
+        Update the argument bodies, then keep the trailing joint batch state.
 
         Args:
             mask: Boolean Tensor(n_structure,), selecting the retained samples.
-            func_args: positional objective arguments.
+            func_args: positional objective arguments, whose last entry is the batch state.
             func_kwargs: keyword objective arguments.
-            grad_func_args: positional gradient arguments.
+            grad_func_args: positional gradient arguments, whose last entry is the batch state.
             grad_func_kwargs: keyword gradient arguments.
 
         Returns:
             The updated objective and gradient arguments.
+
+        Note:
+            The delegated updater may rebuild the argument tuples, for example
+            `PygBatchUpdater` returns ``(g_new,)``, so the trailing joint batch state is
+            split off before delegation and appended back afterwards.
         """
-        func_args = self._select_batch_tail(func_args, mask)
-        grad_func_args = self._select_batch_tail(grad_func_args, mask)
+        # Section: split the joint batch state from the argument bodies
+        func_tail, grad_tail = func_args[-1], grad_func_args[-1]
+        func_body, grad_body = tuple(func_args[:-1]), tuple(grad_func_args[:-1])
+        # Section: hand the bodies to the updater replaced by `run`
         if self._orig_update_batch is not None:
-            return self._orig_update_batch(
-                mask, func_args, func_kwargs, grad_func_args, grad_func_kwargs
+            func_body, func_kwargs, grad_body, grad_func_kwargs = self._orig_update_batch(
+                mask, func_body, func_kwargs, grad_body, grad_func_kwargs
             )
-        return func_args, func_kwargs, grad_func_args, grad_func_kwargs
+            func_body, grad_body = tuple(func_body), tuple(grad_body)
+        # Section: restrict the joint batch state to the retained samples
+        func_counts, func_rotators = func_tail
+        grad_counts, grad_rotators = grad_tail
+        func_tail = (None if func_counts is None else func_counts[mask], func_rotators[mask])
+        grad_tail = (None if grad_counts is None else grad_counts[mask], grad_rotators[mask])
+        return func_body + (func_tail,), func_kwargs, grad_body + (grad_tail,), grad_func_kwargs
 
     def _update_line_search_batch(
             self, mask, func_args, func_kwargs, grad_func_args, grad_func_kwargs):
         """
-        Update the trailing batch state of a line search trial.
+        Update the line-search argument bodies, then keep the trailing joint batch state.
 
         Args:
             mask: Boolean Tensor(n_structure,), selecting the settled samples.
-            func_args: positional objective arguments.
+            func_args: positional objective arguments, whose last entry is the batch state.
             func_kwargs: keyword objective arguments.
-            grad_func_args: positional gradient arguments.
+            grad_func_args: positional gradient arguments, whose last entry is the batch state.
             grad_func_kwargs: keyword gradient arguments.
 
         Returns:
             The updated objective and gradient arguments.
+
+        Note:
+            The delegated updater may rebuild the argument tuples, so the trailing joint
+            batch state is split off before delegation and appended back afterwards.
         """
-        func_args = self._select_batch_tail(func_args, mask)
-        grad_func_args = self._select_batch_tail(grad_func_args, mask)
+        # Section: split the joint batch state from the argument bodies
+        func_tail, grad_tail = func_args[-1], grad_func_args[-1]
+        func_body, grad_body = tuple(func_args[:-1]), tuple(grad_func_args[:-1])
+        # Section: hand the bodies to the updater replaced by `run`
         if self._orig_line_search_update is not None:
-            return self._orig_line_search_update(
-                mask, func_args, func_kwargs, grad_func_args, grad_func_kwargs
+            func_body, func_kwargs, grad_body, grad_func_kwargs = self._orig_line_search_update(
+                mask, func_body, func_kwargs, grad_body, grad_func_kwargs
             )
-        return func_args, func_kwargs, grad_func_args, grad_func_kwargs
+            func_body, grad_body = tuple(func_body), tuple(grad_body)
+        # Section: restrict the joint batch state to the retained samples
+        func_counts, func_rotators = func_tail
+        grad_counts, grad_rotators = grad_tail
+        func_tail = (None if func_counts is None else func_counts[mask], func_rotators[mask])
+        grad_tail = (None if grad_counts is None else grad_counts[mask], grad_rotators[mask])
+        return func_body + (func_tail,), func_kwargs, grad_body + (grad_tail,), grad_func_kwargs
 
     def _recover_from_joint_state(
             self,
@@ -669,9 +696,13 @@ class CellOpt:
         std_cells = self._args_to_cell(joint_X.index_select(1, cell_indx))
         cell_vec = std_cells @ rotators.mT
         volume = th.diagonal(std_cells, dim1=-2, dim2=-1).prod(-1).reshape(-1, 1, 1)
-        # dE/dR^T = -V R^-1 sigma_rot, with R = std_cells^T
+        # dE/dR^T = -V R^-1 sigma_rot with R = std_cells^T. Only tril(dE/dR^T) is
+        # optimised, while R @ tril(dE/dR^T) shares the lower triangle of the symmetric
+        # -V sigma_rot; its upper triangle is the mirrored counterpart.
         grad_cells = self._args_to_cell(joint_grad.index_select(1, cell_indx))
-        stress = rotators @ (-(std_cells.mT @ grad_cells) / volume) @ rotators.mT
+        rot_grad = std_cells.mT @ grad_cells
+        rot_grad = rot_grad.tril() + rot_grad.tril(-1).mT
+        stress = rotators @ (-rot_grad / volume) @ rotators.mT
 
         return cell_vec, stress
 
@@ -706,6 +737,9 @@ class CellOpt:
             batch_indices: th.Tensor | None,
     ) -> None:
 
+        # the first logged step has no Cartesian force maximum yet, so it keeps the
+        # joint value reported by the base loop
+        self._force_eps = None
         type(self._opt).initialize(
             self._opt,
             func=func,
@@ -903,7 +937,10 @@ class CellOpt:
             X: Tensor[n_batch, n_atom, 3], the atom coordinates that input to func.
             cell_vectors: Tensor[n_batch, 3, 3], the cell vectors of each sample. One can also use `set_system_info` to set it.
                 Here passing tensor values will overwrite the value set by the `set_system_info`.
-            grad_func: user-defined function that grad_func(X, ...) returns the func's gradient at X. if None, grad_func(X, ...) = th.autograd.grad(func(X, ...), X).
+            grad_func: user-defined function that returns the func's Cartesian gradient
+                and the cell stress at X. It must be given explicitly; the autograd
+                fallback is rejected because it cannot distinguish a lattice-fixed
+                Cartesian gradient from the total derivative of the joint variables.
             func_args: optional, other input of func.
             func_kwargs: optional, other input of func.
             grad_func_args: optional, other input of grad_func.
@@ -923,12 +960,23 @@ class CellOpt:
             argmin func: Tensor(X.shape), the Cartesian coordinates of the minimum.
             grad of argmin func: Tensor(X.shape), only output when `output_grad` == True. The Cartesian gradient corresponding to the minimum.
         """
+        # Section: gradient contract. The autograd fallback of the wrapped optimiser
+        # cannot tell whether the returned tensor is the derivative at a fixed Cartesian
+        # lattice or the total derivative of the joint variables, so it is rejected rather
+        # than risking a silent convention error.
+        if grad_func is None:
+            raise ValueError(
+                '`grad_func` must be given explicitly: the autograd fallback cannot '
+                'distinguish a lattice-fixed Cartesian gradient from the total derivative '
+                'of the joint variables, so it is rejected to avoid a silent error.'
+            )
         # Section: input checks. The dtype contract of the wrapped optimiser keeps the
         # standard frame, the joint buffers and the optimised tensor in one precision.
         X = X.to(device=self.device, dtype=FLOAT_TYPE)
         # `cell_vectors` wins over the retained metadata
         if cell_vectors is not None:
             cell_source = cell_vectors
+            self._opt.cell_vec = cell_vectors.numpy(force=True)  # synchronize the original obj attr
         else:
             cell_source = self.cell_vec
         if cell_source is None:
@@ -986,6 +1034,12 @@ class CellOpt:
         # argument: the structure row counts and their rotators. The batch updaters keep
         # it in step with every shortening of the batch.
         joint_batch_tail = self._full_batch_tail()
+        # a previous run restored the atom-only rows onto the wrapped optimiser, whose
+        # joint coordinates carry two extra cell rows; park them again so the base
+        # atom-count validation of this run sees None
+        if self.atomic_numbers is not None:
+            self._atomic_numbers = self.atomic_numbers
+            self.atomic_numbers = None
         self._orig_update_batch = self._opt._update_batch
         self._orig_line_search_update = self._opt._line_search._update_batch
         self._opt.set_batch_updater(
@@ -996,21 +1050,31 @@ class CellOpt:
         aug_func = self.make_aug_cell_func(func)
         aug_grad_func = self.make_aug_cell_grad_func(grad_func)
 
-        _results = type(self._opt).run(
-            self._opt,
-            aug_func,
-            self.joint_X,
-            aug_grad_func,
-            tuple(func_args) + (joint_batch_tail,),
-            func_kwargs,
-            tuple(grad_func_args) + (joint_batch_tail,),
-            grad_func_kwargs,
-            is_grad_func_contain_y=is_grad_func_contain_y,
-            require_grad=require_grad,
-            output_grad=output_grad,
-            fixed_atom_tensor=self.joint_mask,
-            batch_indices=self.joint_batch_index,
-        )
+        try:
+            _results = type(self._opt).run(
+                self._opt,
+                aug_func,
+                self.joint_X,
+                aug_grad_func,
+                tuple(func_args) + (joint_batch_tail,),
+                func_kwargs,
+                tuple(grad_func_args) + (joint_batch_tail,),
+                grad_func_kwargs,
+                is_grad_func_contain_y=is_grad_func_contain_y,
+                require_grad=require_grad,
+                output_grad=output_grad,
+                fixed_atom_tensor=self.joint_mask,
+                batch_indices=self.joint_batch_index,
+            )
+        finally:
+            # restore the delegated updaters, otherwise a later run would capture this
+            # wrapper as its own delegate and recurse
+            self._opt.set_batch_updater(
+                method=self._orig_update_batch,
+                line_search_method=self._orig_line_search_update,
+            )
+            self._orig_update_batch = None
+            self._orig_line_search_update = None
 
         # Section: result recovery. The returned state always spans the whole batch.
         if output_grad:
@@ -1039,7 +1103,8 @@ class CellOpt:
 
         Note:
             The wrapped consumer runs unchanged in a helper thread, so writing, the
-            completion event and the back pressure are untouched.
+            completion event and the back pressure are untouched. A conversion failure is
+            logged and the raw item is forwarded, so the completion event is still set.
         """
         # Section: forward a converted stream to the wrapped consumer, which keeps its
         # writing, completion event and back pressure unchanged
@@ -1052,7 +1117,12 @@ class CellOpt:
             if items is None:
                 converted.put(None)
                 break
-            converted.put(self._convert_dump_items(items))
+            try:
+                items = self._convert_dump_items(items)
+            except Exception as error:
+                self._opt.logger.error(
+                    f'Failed to recover the dump quantities: {error}')
+            converted.put(items)
         consumer.join()
 
     def _convert_dump_items(self, items: Tuple) -> Tuple:
@@ -1072,8 +1142,13 @@ class CellOpt:
         if self._should_dump_cell or self._should_dump_stress:
             names = tuple(self._opt.get_dump_vars())
             joint_X = arrays[names.index('X')]
-            joint_grad = self._joint_grad_from_arrays(names, arrays)
-            cell_vec, stress = self._recover_from_joint_state(joint_X, joint_grad)
+            if self._should_dump_stress:
+                joint_grad = self._joint_grad_from_arrays(names, arrays)
+                cell_vec, stress = self._recover_from_joint_state(joint_X, joint_grad)
+            else:
+                # a Cell-only dump needs the cell vectors, not the joint gradient
+                cell_vec = self._joint_to_cell_frame(
+                    joint_X, self._full_batch_tail())[1]
             if self._should_dump_cell:
                 arrays[names.index('Cell')] = cell_vec
             if self._should_dump_stress:
@@ -1091,7 +1166,8 @@ class CellOpt:
             None.
 
         Note:
-            The wrapped consumer runs unchanged in a helper thread.
+            The wrapped consumer runs unchanged in a helper thread. A conversion failure
+            is logged and the raw item is forwarded, so the completion event is still set.
         """
         # Section: forward a converted stream to the wrapped consumer, which keeps its
         # formatting, completion event and back pressure unchanged
@@ -1104,7 +1180,12 @@ class CellOpt:
             if items is None:
                 converted.put(None)
                 break
-            converted.put(self._convert_print_items(items))
+            try:
+                items = self._convert_print_items(items)
+            except Exception as error:
+                self._opt.logger.error(
+                    f'Failed to recover the printed quantities: {error}')
+            converted.put(items)
         consumer.join()
 
     def _convert_print_items(self, items: Tuple) -> Tuple:
@@ -1125,20 +1206,29 @@ class CellOpt:
             sync.synchronize()  # the CPU buffers are only valid after the copy event
         # Section: replace the joint quantities by the physical ones
         names = tuple(self._opt.get_log_vars())
-        joint_X = values[names.index('X')]
-        joint_grad = self._joint_grad_from_arrays(names, values)
-        _, cell_vec, X, _, _, _, _ = self._joint_to_cell_frame(
-            joint_X, self._full_batch_tail())
-        grad_X = self._joint_grad_to_cartesian(joint_grad, cell_vec)
-        values[names.index('X')] = X
-        if 'X_grad' in names:
-            # the consumer negates this entry when it prints the forces
-            values[names.index('X_grad')] = grad_X
-        if 'Force' in names:
-            values[names.index('Force')] = -grad_X
+        has_x = 'X' in names
+        has_grad = ('X_grad' in names) or ('Force' in names)
+        if has_x or has_grad or self._should_log_cell or self._should_log_stress:
+            joint_X = values[names.index('X')]
+            _, cell_vec, X, _, _, _, _ = self._joint_to_cell_frame(
+                joint_X, self._full_batch_tail())
+        if has_x:
+            values[names.index('X')] = X
+        if has_grad:
+            joint_grad = self._joint_grad_from_arrays(names, values)
+            grad_X = self._joint_grad_to_cartesian(joint_grad, cell_vec)
+            if 'X_grad' in names:
+                # the consumer negates this entry when it prints the forces
+                values[names.index('X_grad')] = grad_X
+            if 'Force' in names:
+                values[names.index('Force')] = -grad_X
         if self._should_log_cell:
             values[names.index('Cell')] = cell_vec
         if self._should_log_stress:
             _, stress = self._recover_from_joint_state(joint_X, joint_grad)
             values[names.index('Stress')] = stress
+        if 'F_eps' in names and self._force_eps is not None:
+            # the base loop reports the maximum over the joint gradient; substitute the
+            # Cartesian force maximum saved by `_update_algo_batches`
+            values[names.index('F_eps')] = self._force_eps.to('cpu')
         return (None, iteration, convergence, step_time, *values)
