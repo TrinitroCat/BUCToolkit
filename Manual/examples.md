@@ -242,8 +242,8 @@ runner.run(MyModel)
 
 ## Blue-Moon CMD
 
-Blue Moon pairs initial and final structures, interpolates `N_IMAGES` images, and
-uses `ISFSPyGDataLoader`:
+Blue Moon pairs initial and final structures, builds `N_IMAGES` images with
+`make_blue_moon_points`, and uses `ImageDataLoader`:
 
 ```yaml
 TASK: CMD
@@ -256,22 +256,32 @@ MD:
   ENSEMBLE: NVT
   CONSTR_MD_SCHEME: BLUE_MOON
   N_IMAGES: 8
+  IMAGE_INTERP_METHOD: gaussian_legendre
   CONSTRAINTS_FILE: ./constraints.py
   CONSTRAINTS_FUNC: constr_func
 ```
 
 ```python
 from BUCToolkit.api.ConstrainedMolecularDynamics import ConstrainedMolecularDynamics
-from BUCToolkit.api.DataLoaders import ISFSPyGDataLoader
+from BUCToolkit.api.DataLoaders import ImageDataLoader, make_blue_moon_points
 
 runner = ConstrainedMolecularDynamics('./cmd.yml')
 runner.set_constr_func(constr_func)
-runner.set_dataset({'dataIS': initial_data, 'dataFS': final_data})
-runner.set_dataloader(ISFSPyGDataLoader)
+images = make_blue_moon_points(
+    initial_data, final_data, constr_func,
+    n_points=8, method='gaussian_legendre',
+)
+runner.set_dataset(images)
+runner.set_dataloader(ImageDataLoader)
 runner.run(MyModel)
 ```
 
 Initial and final pairs must have matching atom counts and atomic-number order.
+The generated `ImageData` carries the final integration weights, which the CMD
+API records in the `integral_weights` column. To supply explicit custom images,
+use `IMAGES_DATA_PATH_LIST` with `IMAGES_WEIGHTS` (CLI) or pass an `ImageData`
+list to `ImageDataLoader`; this path ignores `N_IMAGES` and is mutually
+exclusive with `FSDATA_PATH`.
 
 ## Vibrational Analysis
 
@@ -291,11 +301,12 @@ finite-difference/autograd route and output.
 
 ```python
 from BUCToolkit.api.NEB import ClimbingImageNudgedElasticBand
-from BUCToolkit.api.DataLoaders import ISFSPyGDataLoader
+from BUCToolkit.api.DataLoaders import ImageDataLoader, make_neb_points
 
 runner = ClimbingImageNudgedElasticBand('./neb.yml')
-runner.set_dataset({'dataIS': initial_data, 'dataFS': final_data})
-runner.set_dataloader(ISFSPyGDataLoader)
+images = make_neb_points(initial_data, final_data, n_intermediate=3)
+runner.set_dataset(images)
+runner.set_dataloader(ImageDataLoader)
 runner.run(MyModel)
 ```
 
@@ -490,6 +501,8 @@ from BUCToolkit.Postprocessing.vibrational_spectrum import VibrationalSpectrumCa
 trajectory = MDTrajectory('./cmd.bin', indices=-1, is_copy=True)
 print(trajectory.available_columns)
 
+# The CMD API stores the final `integral_weights` column. Pass
+# `integral_weights=[...]` explicitly when the trajectory has no such column.
 free_energy = BlueMoonCalculator(trajectory).calculate(
     cv_func=constr_func,
     temperature=298.15,

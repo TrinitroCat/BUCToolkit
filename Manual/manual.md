@@ -54,6 +54,9 @@ file are resolved relative to that file.
 | `DATA_READER_KWARGS` | mapping | Extra keyword arguments for the reader of `DATA_PATH` and `VAL_SET_PATH`. It is not inherited by the other data paths. |
 | `FSDATA_PATH` | path | Final-state data for paired tasks such as NEB and Blue-Moon CMD. [Blue-Moon CMD](examples.md#blue-moon-cmd) |
 | `FSDATA_READER_KWARGS` | mapping | Extra keyword arguments for the reader of `FSDATA_PATH` only. |
+| `IMAGES_DATA_PATH_LIST` | list of paths | CLI-only explicit image files for CMD. Mutually exclusive with `FSDATA_PATH`/`FSDATA_READER_KWARGS`; `N_IMAGES` is ignored. |
+| `IMAGES_DATA_READER_KWARGS` | mapping | CLI-only reader keyword arguments for every `IMAGES_DATA_PATH_LIST` entry. |
+| `IMAGES_WEIGHTS` | list of floats | CLI-only final integration weights, one per `IMAGES_DATA_PATH_LIST` entry. |
 | `DISPDATA_PATH` | path | Initial direction/displacement data for DIMER, KRYLOV, and KRYDYN TS searches. |
 | `DISP_DATA_READER_KWARGS` | mapping | Extra keyword arguments for the reader of `DISPDATA_PATH` only. |
 | `VAL_SET_PATH` | path | Explicit training validation set. |
@@ -153,7 +156,7 @@ when it is absent, `FSDATA_PATH` is read with `FSDATA_READER_KWARGS`. See
 | Field | Values / type | Default | Meaning |
 | --- | --- | --- | --- |
 | `ALGO` | `CI-NEB` | `CI-NEB` | NEB algorithm. |
-| `N_IMAGES` | positive integer | `7` | Path images. |
+| `N_IMAGES` | positive integer | `7` | Intermediate images; the image set contains `N_IMAGES + 2` images including both endpoints. |
 | `SPRING_CONST` | float | `5.0` | Elastic spring constant. |
 | `OPTIMIZER` | `FIRE` | `FIRE` | Image optimizer. |
 | `OPTIMIZER_CONFIGS` | mapping | `{}` | Extra low-level optimizer options. |
@@ -179,15 +182,21 @@ when it is absent, `FSDATA_PATH` is read with `FSDATA_READER_KWARGS`. See
 | `CONSTRAINTS_VAL_FUNC`   | function name or `null`                 | `null`                 | Optional `constr_val(t)` or `constr_val(t, c0)` target; `c0` is `constr_func(X_init)` for each initialization. `null` preserves the initial-value behaviour. [Constraint functions](examples.md#constraint-functions)  |
 | `REQUIRE_GRAD`           | boolean                                 | `false`                | Enable autograd.                                                                                                                                                                                                       |
 | `CONSTR_MD_SCHEME`       | `SLOW_GROWTH`, `BLUE_MOON`              | template value         | CMD scheme.                                                                                                                                                                                                            |
-| `N_IMAGES`               | positive integer                        | `1` or template value  | Blue-Moon interpolation images; Slow-growth parallel copies. Use `1` for one trajectory. [Slow growth](examples.md#slow-growth-cmd)                                                                                    |
+| `N_IMAGES`               | positive integer                        | `1` or template value  | Image count consumed by the image-set generator; Slow-growth parallel copies. Ignored for `IMAGES_DATA_PATH_LIST`. [Slow growth](examples.md#slow-growth-cmd)                                                          |
+| `IMAGE_INTERP_METHOD`    | `linear`, `gaussian_legendre`, `gauss_hermite`, `gauss_laguerre`, `lobatto`, `chebyshev` | `gaussian_legendre` | BLUE_MOON image placement used when generating images. |
 | `CONSTR_THRESHOLD`       | positive float or `'auto'`              | `'auto'`               | Constraints convergence threshold. Units are determined by specific constraints formulae. `'auto'` estimates the achievable floor at initialization.                                                                   |
 | `REQUIRE_FIXMAN`         | boolean or "auto"                       | `"auto"`               | # `auto` means `True` for `BLUE_MOON` and False for `SLOW_GROWTH`. One may also set True/False manually.                                                                                                               |
 
 
 For CLI CMD, `BLUE_MOON` reads paired `DATA_PATH`/`FSDATA_PATH` (with
-`DATA_READER_KWARGS`/`FSDATA_READER_KWARGS`) and uses `ISFSPyGDataLoader`;
-`SLOW_GROWTH` reads only `DATA_PATH` and uses `PyGDataLoader`. Both current CMD
-paths require `BATCH_SIZE: 1`.
+`DATA_READER_KWARGS`/`FSDATA_READER_KWARGS`), builds the image sets with
+`make_blue_moon_points`, and uses `ImageDataLoader`; `SLOW_GROWTH` reads only
+`DATA_PATH`, copies the structures with `make_slow_growth_images`, and uses the
+same loader. `N_IMAGES` configures the generator, not the API. Both paths
+require `BATCH_SIZE: 1`. Alternatively, `IMAGES_DATA_PATH_LIST` (with
+`IMAGES_DATA_READER_KWARGS` and optional `IMAGES_WEIGHTS`) supplies explicit
+images for CMD and ignores `N_IMAGES`; it is mutually exclusive with the
+`FSDATA_*` keys.
 
 ### `MC`
 
@@ -330,18 +339,21 @@ paired-state, and external-process loader mappings.
 
 `PyGDataLoader` and `DglGraphLoader` take a `data` mapping, `batch_size`,
 `device`, `shuffle`, `is_train`, and optional `data_names`.
-`ISFSPyGDataLoader` takes paired `dataIS`/`dataFS`, `batch_size`, `device`, and
-optional `data_names`. MACE loaders use the same split with model-specific data.
+`ImageDataLoader` takes `{'data': [ImageData, ...]}`, validates the items, and
+yields one image set per iteration. `ISFSPyGDataLoader` is retained for legacy
+paired data. MACE loaders use the same split with model-specific data.
 
 `Postprocessing.MDTrajectory` takes a binary trajectory path, `indices`, and
 `is_copy`; it exposes columns, atomic numbers, masses, frame/image selection,
 and stacking. `BlueMoonCalculator` consumes a trajectory and selects image
-order, collective-variable values or columns, frame range, temperature, and
-Fixman weighting. `ConstraintWorkCalculator` selects CV values/columns,
-temperature, frame range, stride, integration rule, force sign, and
-common-protocol tolerance. `VibrationalSpectrumCalculator` takes a trajectory
-and `sample_spacing_fs`; its calculation accepts velocity columns, frame range,
-window, and normalization options. See [post-processing examples](examples.md#postprocessing).
+order, collective-variable values or columns, frame range, temperature, Fixman
+weighting, and final `integral_weights` read from the trajectory or supplied
+explicitly; it does not infer an integration rule. `ConstraintWorkCalculator`
+selects CV values/columns, temperature, frame range, stride, integration rule,
+force sign, and common-protocol tolerance. `VibrationalSpectrumCalculator`
+takes a trajectory and `sample_spacing_fs`; its calculation accepts velocity
+columns, frame range, window, and normalization options. See
+[post-processing examples](examples.md#postprocessing).
 
 ## Further reference
 

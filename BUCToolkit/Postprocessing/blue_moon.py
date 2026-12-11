@@ -30,7 +30,6 @@ class BlueMoonResult:
     mean_force: np.ndarray
     mean_force_standard_error: np.ndarray | None
     weight_sum: np.ndarray
-    segment_free_energy: np.ndarray
     free_energy: np.ndarray
 
 
@@ -46,10 +45,11 @@ class BlueMoonCalculator:
 
     ``<w * (Fc + kB*T*G)>_constraint / <w>_constraint``.
 
-    The resulting force vectors are integrated along the ordered CV path using
-    line elements ``mean_force . dCV``. No biasing-potential unbiasing is
-    included because this calculator is specifically for exact holonomic
-    constraints.
+    The resulting image mean forces are combined with the final integration
+    weights ``sum_i w_i F_i``. The weights are produced by the image-set
+    generator and stored in the trajectory; this calculator does not infer or
+    rescale them. No biasing-potential unbiasing is included because this
+    calculator is specifically for exact holonomic constraints.
 
     Args:
         trajectory: Binary constrained-MD path or loaded
@@ -140,11 +140,11 @@ class BlueMoonCalculator:
             stop: int | None = None,
             stride: int = 1,
             image_order: Sequence[int] | np.ndarray | None = None,
-            integration: Literal['trapezoid', 'left', 'right'] = 'trapezoid',
-            reference_image: int = 0,
+            integral_weights: Sequence[float] | np.ndarray | None = None,
+            reference_image: int | None = None,
             block_size: int | None = None,
     ) -> BlueMoonResult:
-        """Estimate image mean forces and integrate the free-energy path.
+        """Estimate image mean forces and combine them with final weights.
 
         Args:
             cv_func: CV function evaluated on dumped coordinates.
@@ -159,16 +159,23 @@ class BlueMoonCalculator:
             stride: Positive sampling stride.
             image_order: Optional permutation defining path order. By default
                 the original batch order is the path order.
-            integration: Numerical line-integration rule between neighboring
-                images.
-            reference_image: Position in the ordered path whose free energy is
-                shifted to zero.
+            integral_weights: Final image weights for ``sum_i w_i F_i``. When
+                omitted, the trajectory's ``integral_weights`` column is read
+                and must be constant across the selected frames.
+            reference_image: Optional image whose cumulative free energy is
+                shifted to zero. If ``None``, no shift is applied and
+                ``free_energy[-1]`` is the total integral.
             block_size: Optional number of selected frames per error-analysis
                 block. Incomplete trailing blocks are discarded.
 
         Returns:
             :class:`BlueMoonResult`. Mean forces have units eV per CV unit and
             integrated free energies have units eV.
+
+        Raises:
+            NotImplementedError: If the CV has more than one component.
+            ValueError: If no weights are available, the stored weights vary
+                across selected frames, or a weight count is inconsistent.
         """
         self.trajectory.require_columns('Fc')
         collective_variables = resolve_cv_trajectory(
@@ -249,36 +256,75 @@ class BlueMoonCalculator:
         if standard_error is not None:
             standard_error = standard_error[order]
 
-        if not isinstance(reference_image, int):
-            raise TypeError(
-                f'`reference_image` must be int, but got {type(reference_image)}.'
-            )
-        if reference_image < 0:
-            reference_image += self.trajectory.n_images
-        if not 0 <= reference_image < self.trajectory.n_images:
-            raise ValueError(
-                f'`reference_image` must index the ordered path of length '
-                f'{self.trajectory.n_images}, but got {reference_image}.'
+        if cv_path.shape[1] != 1:
+            raise NotImplementedError(
+                'Blue-Moon quadrature currently supports only a one-dimensional '
+                'collective variable.'
             )
 
-        path_increment = np.diff(cv_path, axis=0)
-        if integration == 'trapezoid':
-            segment_force = 0.5 * (mean_force[:-1] + mean_force[1:])
-        elif integration == 'left':
-            segment_force = mean_force[:-1]
-        elif integration == 'right':
-            segment_force = mean_force[1:]
-        else:
-            raise ValueError(
-                f'Unknown integration rule {integration!r}; expected '
-                "'trapezoid', 'left', or 'right'."
+        if integral_weights is None:
+            if 'integral_weights' not in self.trajectory.available_columns:
+                raise ValueError(
+                    'The trajectory has no `integral_weights` column; pass '
+                    '`integral_weights` explicitly.'
+                )
+            stored_weights = np.asarray(
+                self.trajectory.stack(
+                    'integral_weights', start=start, stop=stop, stride=stride
+                ),
+                dtype=np.float64,
             )
-        segment_free_energy = np.sum(segment_force * path_increment, axis=-1)
-        free_energy = np.concatenate((
-            np.zeros(1, dtype=np.float64),
-            np.cumsum(segment_free_energy),
-        ))
-        free_energy -= free_energy[reference_image]
+            stored_weights = stored_weights.reshape(
+                stored_weights.shape[0], stored_weights.shape[1], -1
+            )
+            if stored_weights.shape[-1] != 1:
+                raise ValueError(
+                    '`integral_weights` must be scalar per image, but got '
+                    f'{stored_weights.shape}.'
+                )
+            stored_weights = stored_weights[..., 0]
+            if not np.allclose(stored_weights, stored_weights[0], rtol=0., atol=1e-12):
+                raise ValueError(
+                    'The `integral_weights` column changes within the loaded '
+                    'trajectory. Read heterogeneous segments separately or '
+                    'pass `integral_weights` explicitly.'
+                )
+            image_weights = stored_weights[0].copy()
+        else:
+            if isinstance(integral_weights, str):
+                raise TypeError(
+                    '`integral_weights` must be a sequence or array, not a '
+                    'string.'
+                )
+            image_weights = np.asarray(
+                integral_weights, dtype=np.float64
+            ).reshape(-1)
+
+        if image_weights.size != self.trajectory.n_images:
+            raise ValueError(
+                '`integral_weights` must contain one weight per image '
+                f'({self.trajectory.n_images}), but got {image_weights.size}.'
+            )
+        if not np.all(np.isfinite(image_weights)):
+            raise ValueError('`integral_weights` must be finite.')
+
+        image_weights = image_weights[order]
+        free_energy = np.cumsum(image_weights * mean_force[:, 0])
+
+        if reference_image is not None:
+            if not isinstance(reference_image, int):
+                raise TypeError(
+                    f'`reference_image` must be int or None, but got '
+                    f'{type(reference_image)}.'
+                )
+            if reference_image < 0:
+                reference_image += self.trajectory.n_images
+            if not 0 <= reference_image < self.trajectory.n_images:
+                raise ValueError(
+                    f'`reference_image` must index the ordered path of length '
+                    f'{self.trajectory.n_images}, but got {reference_image}.'
+                )
+            free_energy -= free_energy[reference_image]
 
         return BlueMoonResult(
             image_order=order,
@@ -286,7 +332,6 @@ class BlueMoonCalculator:
             mean_force=mean_force,
             mean_force_standard_error=standard_error,
             weight_sum=weight_sum,
-            segment_free_energy=segment_free_energy,
             free_energy=free_energy,
         )
 

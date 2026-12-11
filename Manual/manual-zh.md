@@ -51,6 +51,9 @@ CLI 使用 `buctoolkit -i input.yml` 或 `buctoolkit input.yml` 读取 YAML。�
 | `DATA_READER_KWARGS` | 映射 | 传给 `DATA_PATH` 和 `VAL_SET_PATH` 对应结构读取器的额外关键字参数；不会被其他数据路径继承。 |
 | `FSDATA_PATH` | 路径 | NEB、Blue-Moon CMD 等成对任务的终态数据。[Blue-Moon CMD](examples-zh.md#blue-moon-cmd) |
 | `FSDATA_READER_KWARGS` | 映射 | 仅传给 `FSDATA_PATH` 对应结构读取器的额外关键字参数。 |
+| `IMAGES_DATA_PATH_LIST` | 路径列表 | 仅 CLI：CMD 的显式镜像文件；与 `FSDATA_PATH`/`FSDATA_READER_KWARGS` 互斥，并忽略 `N_IMAGES`。 |
+| `IMAGES_DATA_READER_KWARGS` | 映射 | 仅 CLI：`IMAGES_DATA_PATH_LIST` 每项结构读取器的关键字参数。 |
+| `IMAGES_WEIGHTS` | 浮点数列表 | 仅 CLI：与 `IMAGES_DATA_PATH_LIST` 一一对应的最终积分权重。 |
 | `DISPDATA_PATH` | 路径 | DIMER、KRYLOV、KRYDYN 过渡态搜索的初始位移/方向数据。 |
 | `DISP_DATA_READER_KWARGS` | 映射 | 仅传给 `DISPDATA_PATH` 对应结构读取器的额外关键字参数。 |
 | `VAL_SET_PATH` | 路径 | 训练时显式指定验证集。 |
@@ -137,7 +140,8 @@ scheme 仍属实验路径，API 不暴露。CLI 的 TS 输入中，`DISPDATA_PAT
 
 ### `NEB`
 
-`ALGO` 当前为 `CI-NEB`；`N_IMAGES` 是路径镜像数；`SPRING_CONST` 是弹簧
+`ALGO` 当前为 `CI-NEB`；`N_IMAGES` 是中间镜像数，镜像集共包含
+`N_IMAGES + 2` 个结构（含两端点）；`SPRING_CONST` 是弹簧
 常数；`OPTIMIZER` 当前为 `FIRE`，其额外参数放在 `OPTIMIZER_CONFIGS`；
 `STEPLENGTH`、`E_THRESHOLD`、`F_THRESHOLD` 和 `MAXITER` 控制优化步长、
 能量/力阈值及最大迭代数；`REQUIRE_GRAD` 控制自动梯度。
@@ -159,15 +163,20 @@ scheme 仍属实验路径，API 不暴露。CLI 的 TS 输入中，`DISPDATA_PAT
 | `CONSTRAINTS_VAL_FUNC`   | 函数名或 `null`                         | `null`             | 同文件中的可选时间目标函数 `constr_val(t)` 或 `constr_val(t, c0)`；`c0` 为每次初始化时的 `constr_func(X_init)`值。`null` 默认固定为初始构型约束函数值。[约束函数](examples-zh.md#constraint-functions) |
 | `REQUIRE_GRAD`           | 布尔值                                  | `false`            | 是否开启自动梯度。                                                                                                                                                                                     |
 | `CONSTR_MD_SCHEME`       | `SLOW_GROWTH`、`BLUE_MOON`              | 模板值             | CMD 模式。                                                                                                                                                                                             |
-| `N_IMAGES`               | 正整数                                  | `1` 或模板值       | Blue-Moon 插值镜像数；Slow-growth 并行副本数。单条轨迹设为 `1`。[Slow-growth](examples-zh.md#slow-growth-cmd)                                                                                          |
+| `N_IMAGES`               | 正整数                                  | `1` 或模板值       | 由镜像生成器消费的镜像数；Slow-growth 并行副本数。`IMAGES_DATA_PATH_LIST` 存在时忽略。[Slow-growth](examples-zh.md#slow-growth-cmd)                                                                     |
+| `IMAGE_INTERP_METHOD`    | `linear`、`gaussian_legendre`、`gauss_hermite`、`gauss_laguerre`、`lobatto`、`chebyshev` | `gaussian_legendre` | BLUE_MOON 生成镜像时使用的布点方式。 |
 | `CONSTR_THRESHOLD`       | 正浮点数或 `'auto'`                     | `'auto'`           | 约束收敛限, 单位与具体约束的广义坐标相同. `'auto'` 在初始化时估计可达到的残差下界.                                                                                                                     |
 | `REQUIRE_FIXMAN`         | 布尔值 or "auto"                        | `"auto"`           | `auto` 意为 `BLUE_MOON` 设为 True, `SLOW_GROWTH` 设为False. 可手动设置 True/False.                                                                                                                     |
 
 
 CLI 的 `BLUE_MOON` 从 `DATA_PATH`/`FSDATA_PATH` 读取成对结构（分别使用
-`DATA_READER_KWARGS`/`FSDATA_READER_KWARGS`）并使用 `ISFSPyGDataLoader`；
-`SLOW_GROWTH` 只读取 `DATA_PATH` 并使用 `PyGDataLoader`。当前两种 CMD 都要求
-`BATCH_SIZE: 1`。
+`DATA_READER_KWARGS`/`FSDATA_READER_KWARGS`），由 `make_blue_moon_points`
+生成镜像并使用 `ImageDataLoader`；`SLOW_GROWTH` 只读取 `DATA_PATH`，由
+`make_slow_growth_images` 复制结构并使用同一 loader。`N_IMAGES` 只配置生成器，
+API 不再读取。两种 CMD 都要求 `BATCH_SIZE: 1`。也可以用
+`IMAGES_DATA_PATH_LIST`（配合 `IMAGES_DATA_READER_KWARGS` 和可选的
+`IMAGES_WEIGHTS`）直接给出 CMD 镜像，此时忽略 `N_IMAGES`，且与 `FSDATA_*`
+互斥。
 
 ### `MC`
 
@@ -292,13 +301,14 @@ low-level `Frequency` 计算器接受 `method`、可选 `block_size`、有限差
 
 `PyGDataLoader` 和 `DglGraphLoader` 接受 `data` 映射、`batch_size`、
 `device`、`shuffle`、`is_train` 和可选 `data_names`。
-`ISFSPyGDataLoader` 接受成对的 `dataIS`/`dataFS`、`batch_size`、`device` 和
-可选 `data_names`；MACE loader 使用相同的数据划分并适配模型专用对象。
+`ImageDataLoader` 接受 `{'data': [ImageData, ...]}`，检查条目类型并每次
+产出一个镜像集；`ISFSPyGDataLoader` 仅为旧版成对数据保留。
 
 `Postprocessing.MDTrajectory` 接受二进制轨迹路径、`indices` 和 `is_copy`，
 并提供列名、原子序数、质量、帧/镜像选择和堆叠操作。
 `BlueMoonCalculator` 接受轨迹，并可选择镜像顺序、collective-variable
-数值或列、帧范围、温度和 Fixman 权重。
+数值或列、帧范围、温度和 Fixman 权重；最终 `integral_weights` 从轨迹列读取
+或显式传入，不再推断积分规则。
 `ConstraintWorkCalculator` 可选择 CV 数值/列、温度、帧范围、stride、积分
 规则、力符号和共同协议容差。`VibrationalSpectrumCalculator` 接受轨迹和
 `sample_spacing_fs`，计算时可指定速度列、帧范围、窗口和归一化选项。参见

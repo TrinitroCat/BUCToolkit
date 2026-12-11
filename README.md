@@ -477,6 +477,9 @@ SAVE_PREDICTIONS: !!bool true  # only for predictions. Whether output prediction
 ###DATA_NAME_SELECTOR: !!str ".*$"  # regular express to select data names. Only matched name will be finally load.
 ###FSDATA_PATH: !!str your/final/state/data/path  # used for calc. requiring both initial and final states, e.g., CI-NEB
 ###FSDATA_READER_KWARGS: {}     # keyword arguments for the structure reader of FSDATA_PATH only.
+###IMAGES_DATA_PATH_LIST: !!null null  # CLI-only explicit image paths for CMD; mutually exclusive with FSDATA_PATH
+###IMAGES_DATA_READER_KWARGS: {}       # CLI-only reader kwargs for every IMAGES_DATA_PATH_LIST entry
+###IMAGES_WEIGHTS: !!null null         # CLI-only final integration weights, one per explicit image
 ###DISPDATA_PATH: !!str your/displacement/data/path  # used for calc. requiring initial guess of a direction, e.g., DIMER/KRYLOV/KRYDYN transition-state searches
 ###DISP_DATA_READER_KWARGS: {}  # keyword arguments for the structure reader of DISPDATA_PATH only.
 ###VAL_SET_PATH: !!str your/validation/set/path  # used for training that requires validation data
@@ -589,7 +592,7 @@ VIBRATION:
 # NEB transition state
 NEB:
   ALGO: !!str 'CI-NEB'   # option: CI-NEB
-  N_IMAGES: !!int 7      # images number for CI-NEB calc.
+  N_IMAGES: !!int 7      # intermediate images for CI-NEB; the image set has N_IMAGES + 2 structures
   SPRING_CONST: 5.0      # spring constant for NEB
   OPTIMIZER: !!str FIRE  # optimizer for CI-NEB. Now only support FIRE.
   #OPTIMIZER_CONFIGS: Optional[Dict[str, Any]] = None, other kwargs of optimizer.
@@ -614,7 +617,8 @@ MD:
   
   # Followings are Constrained MD only  <<<
   CONSTR_MD_SCHEME: !!str BLUE_MOON  # CMD only: BLUE_MOON or SLOW_GROWTH. For SLOW_GROWTH, if not set the constr_val function, it will be a trivial CMD.
-  N_IMAGES: !!int 3         # BLUE_MOON interpolation images; SLOW_GROWTH parallel copies (use 1 for one trajectory)
+  N_IMAGES: !!int 3         # image count consumed by the generator; SLOW_GROWTH parallel copies. Ignored for IMAGES_DATA_PATH_LIST
+  IMAGE_INTERP_METHOD: !!str gaussian_legendre  # BLUE_MOON placement: linear, gaussian_legendre, gauss_hermite, gauss_laguerre, lobatto, chebyshev
   CONSTR_THRESHOLD: !!float 1.e-5
   REQUIRE_FIXMAN: !!str auto  # `auto` means `True` for `BLUE_MOON` and False for `SLOW_GROWTH`. One may also set True/False manually.
   # Optional: constraints

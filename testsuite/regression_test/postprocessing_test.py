@@ -149,8 +149,8 @@ class PostprocessingTest(unittest.TestCase):
         self.assertTrue(np.allclose(result.cumulative_work[-1], expected_work))
         self.assertAlmostEqual(result.jarzynski_free_energy, expected_delta_f, places=12)
 
-    def test_blue_moon_integrates_batched_image_path(self):
-        """Fixman-corrected image forces integrate along batch order."""
+    def test_blue_moon_reads_stored_weights(self):
+        """Stored final weights combine the Fixman-corrected image forces."""
         n_frame = 20
         n_batch = 3
         temperature = 300.
@@ -164,6 +164,10 @@ class PostprocessingTest(unittest.TestCase):
             np.asarray((1., 2., 4.), dtype=np.float32)[None, :],
             (n_frame, n_batch),
         ).copy()
+        image_weights = np.broadcast_to(
+            np.asarray((0.5, 1., 0.5), dtype=np.float64)[None, :],
+            (n_frame, n_batch),
+        ).copy()
 
         path = self._path('blue_moon.bin')
         _write_named_md_dump(
@@ -172,6 +176,7 @@ class PostprocessingTest(unittest.TestCase):
             Fc=constraint_forces,
             G=geometric_force,
             w=weights,
+            integral_weights=image_weights,
         )
         trajectory = MDTrajectory(path)
         result = BlueMoonCalculator(trajectory).calculate(
@@ -182,11 +187,66 @@ class PostprocessingTest(unittest.TestCase):
 
         correction = KB_EV_PER_K * temperature * 0.5
         expected_force = np.asarray((0., 2., 4.)) + correction
-        expected_free_energy = np.asarray((0., 1. + correction, 4. + 2. * correction))
+        expected_free_energy = np.asarray((
+            0.5 * correction,
+            2. + 1.5 * correction,
+            4. + 2. * correction,
+        ))
         self.assertTrue(np.allclose(result.mean_force[:, 0], expected_force))
         self.assertTrue(np.allclose(result.free_energy, expected_free_energy))
         self.assertTrue(np.allclose(result.weight_sum, n_frame * np.asarray((1., 2., 4.))))
         self.assertTrue(np.allclose(result.mean_force_standard_error, 0., atol=1e-14))
+
+    def test_blue_moon_explicit_weights_override_column(self):
+        """An explicit weight vector overrides the stored column."""
+        n_frame = 6
+        n_batch = 3
+        cv_targets = np.asarray(((0.,), (1.,), (2.,)), dtype=np.float64)
+        constraint_forces = np.broadcast_to(
+            np.asarray((0., 1., 2.), dtype=np.float32)[None, :, None],
+            (n_frame, n_batch, 1),
+        ).copy()
+        image_weights = np.broadcast_to(
+            np.asarray((0.5, 1., 0.5), dtype=np.float64)[None, :],
+            (n_frame, n_batch),
+        ).copy()
+        path = self._path('blue_moon_override.bin')
+        _write_named_md_dump(
+            path,
+            atomic_numbers=np.ones((n_batch, 1), dtype=np.int64),
+            Fc=constraint_forces,
+            integral_weights=image_weights,
+        )
+        result = BlueMoonCalculator(path).calculate(
+            cv_values=cv_targets,
+            use_fixman=False,
+            integral_weights=[1., 1., 1.],
+        )
+        self.assertTrue(np.allclose(result.free_energy, [0., 1., 3.]))
+
+    def test_blue_moon_rejects_varying_stored_weights(self):
+        """A stored weight column that changes across frames is rejected."""
+        n_frame = 6
+        n_batch = 3
+        cv_targets = np.asarray(((0.,), (1.,), (2.,)), dtype=np.float64)
+        constraint_forces = np.ones((n_frame, n_batch, 1), dtype=np.float32)
+        image_weights = np.broadcast_to(
+            np.asarray((0.5, 1., 0.5), dtype=np.float64)[None, :],
+            (n_frame, n_batch),
+        ).copy()
+        image_weights[n_frame // 2:, 0] = 0.6
+        path = self._path('blue_moon_varying.bin')
+        _write_named_md_dump(
+            path,
+            atomic_numbers=np.ones((n_batch, 1), dtype=np.int64),
+            Fc=constraint_forces,
+            integral_weights=image_weights,
+        )
+        with self.assertRaises(ValueError):
+            BlueMoonCalculator(path).calculate(
+                cv_values=cv_targets,
+                use_fixman=False,
+            )
 
 
 if __name__ == '__main__':

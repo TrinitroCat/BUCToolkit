@@ -236,8 +236,8 @@ runner.run(MyModel)
 
 #### Blue-Moon 约束动力学
 
-Blue-Moon 将初态和终态配对，插值生成 `N_IMAGES` 个镜像，并使用
-`ISFSPyGDataLoader`：
+Blue-Moon 将初态和终态配对，由 `make_blue_moon_points` 生成 `N_IMAGES`
+个镜像，并使用 `ImageDataLoader`：
 
 ```yaml
 TASK: CMD
@@ -250,22 +250,31 @@ MD:
   ENSEMBLE: NVT
   CONSTR_MD_SCHEME: BLUE_MOON
   N_IMAGES: 8
+  IMAGE_INTERP_METHOD: gaussian_legendre
   CONSTRAINTS_FILE: ./constraints.py
   CONSTRAINTS_FUNC: constr_func
 ```
 
 ```python
 from BUCToolkit.api.ConstrainedMolecularDynamics import ConstrainedMolecularDynamics
-from BUCToolkit.api.DataLoaders import ISFSPyGDataLoader
+from BUCToolkit.api.DataLoaders import ImageDataLoader, make_blue_moon_points
 
 runner = ConstrainedMolecularDynamics('./cmd.yml')
 runner.set_constr_func(constr_func)
-runner.set_dataset({'dataIS': initial_data, 'dataFS': final_data})
-runner.set_dataloader(ISFSPyGDataLoader)
+images = make_blue_moon_points(
+    initial_data, final_data, constr_func,
+    n_points=8, method='gaussian_legendre',
+)
+runner.set_dataset(images)
+runner.set_dataloader(ImageDataLoader)
 runner.run(MyModel)
 ```
 
-初态和终态必须具有匹配的原子数及原子序数排列。
+初态和终态必须具有匹配的原子数及原子序数排列。生成的 `ImageData` 自带最终
+积分权重，CMD API 会把它写入轨迹的 `integral_weights` 列。若要显式给出镜像，
+CLI 使用 `IMAGES_DATA_PATH_LIST` + `IMAGES_WEIGHTS`，Python API 直接向
+`ImageDataLoader` 传入 `ImageData` 列表；该路径忽略 `N_IMAGES`，且与
+`FSDATA_PATH` 互斥。
 
 ### 通过API运行振动频率(简谐)计算
 
@@ -285,11 +294,12 @@ runner.run(MyModel)
 
 ```python
 from BUCToolkit.api.NEB import ClimbingImageNudgedElasticBand
-from BUCToolkit.api.DataLoaders import ISFSPyGDataLoader
+from BUCToolkit.api.DataLoaders import ImageDataLoader, make_neb_points
 
 runner = ClimbingImageNudgedElasticBand('./neb.yml')
-runner.set_dataset({'dataIS': initial_data, 'dataFS': final_data})
-runner.set_dataloader(ISFSPyGDataLoader)
+images = make_neb_points(initial_data, final_data, n_intermediate=3)
+runner.set_dataset(images)
+runner.set_dataloader(ImageDataLoader)
 runner.run(MyModel)
 ```
 
@@ -481,6 +491,8 @@ from BUCToolkit.Postprocessing.vibrational_spectrum import VibrationalSpectrumCa
 trajectory = MDTrajectory('./cmd.bin', indices=-1, is_copy=True)
 print(trajectory.available_columns)
 
+# CMD API 会将最终权重写入 `integral_weights` 列；若轨迹没有该列，
+# 需要显式传入 integral_weights=[...]。
 free_energy = BlueMoonCalculator(trajectory).calculate(
     cv_func=constr_func,
     temperature=298.15,

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Reworked constrained MD and NEB around one `ImageData`/`ImageDataLoader`
+  data contract: the engines consume regular `(n_images, n_atom, 3)` image sets,
+  the CLI builds them with `make_blue_moon_points`/`make_slow_growth_images`/
+  `make_neb_points`/`make_custom_images`, and `N_IMAGES` is no longer read by
+  the motion APIs.
+- Blue-Moon final integration weights are now stored in the trajectory as the
+  `integral_weights` column; `BlueMoonCalculator` reads that column or accepts
+  explicit weights and no longer infers a rule from the CV path. The old
+  `integration=` parameter, `segment_free_energy`, and preset auto-detection
+  were removed.
+- Added CLI-only `IMAGES_DATA_PATH_LIST`, `IMAGES_DATA_READER_KWARGS`, and
+  `IMAGES_WEIGHTS` for explicit custom image sets, mutually exclusive with
+  `FSDATA_PATH`/`FSDATA_READER_KWARGS`.
 - The central `main` MD and CMD tests now build samples with non-uniform masses:
   every atom is drawn with equal probability from the light, medium and heavy
   groups H / Al / Pd (a uniform draw split at 1/3 and 2/3). The equipartition

@@ -456,6 +456,9 @@ SAVE_PREDICTIONS: !!bool true  # 仅用于预测。是否将预测结果输出�
 ###DATA_NAME_SELECTOR: !!str ".*$"  # 用于选择数据名称的正则表达式，仅加载匹配的名称
 ###FSDATA_PATH: !!str your/final/state/data/path  # 用于需要初态和终态的计算，如 CI‑NEB
 ###FSDATA_READER_KWARGS: {}     # 仅用于 FSDATA_PATH 的结构读取器关键字参数
+###IMAGES_DATA_PATH_LIST: !!null null  # 仅 CLI：CMD 显式镜像路径列表；与 FSDATA_PATH 互斥
+###IMAGES_DATA_READER_KWARGS: {}       # 仅 CLI：每个显式镜像路径的结构读取器关键字参数
+###IMAGES_WEIGHTS: !!null null         # 仅 CLI：与显式镜像一一对应的最终积分权重
 ###DISPDATA_PATH: !!str your/displacement/data/path  # 用于需要初始方向猜测的计算，如 DIMER/KRYLOV/KRYDYN 过渡态搜索
 ###DISP_DATA_READER_KWARGS: {}  # 仅用于 DISPDATA_PATH 的结构读取器关键字参数
 ###VAL_SET_PATH: !!str your/validation/set/path  # 训练时需要的验证集路径
@@ -562,7 +565,7 @@ VIBRATION:
 # NEB 过渡态
 NEB:
   ALGO: !!str 'CI-NEB'   # 选项：CI-NEB
-  N_IMAGES: !!int 7      # CI‑NEB 的镜像数
+  N_IMAGES: !!int 7      # CI-NEB 的中间镜像数；镜像集共 N_IMAGES + 2 个结构
   SPRING_CONST: 5.0      # NEB 弹簧常数
   OPTIMIZER: !!str FIRE  # CI‑NEB 优化器，目前仅支持 FIRE
   #OPTIMIZER_CONFIGS: 可选，优化器的其他参数
@@ -586,7 +589,8 @@ MD:
   MOVE_TO_CENTER_FREQ: !!int 20   # 每多少步将原子平移到质心并将整体速度置零
   # 以下设置仅对 Constrained MD 生效  <<<
   CONSTR_MD_SCHEME: !!str BLUE_MOON  # 仅 CMD：BLUE_MOON 或 SLOW_GROWTH. 对SLOW_GROWTH, 若不设置约束值函数, 则为普通约束MD.
-  N_IMAGES: !!int 3         # BLUE_MOON 插值镜像数；SLOW_GROWTH 为并行副本数（单条轨迹设为 1）
+  N_IMAGES: !!int 3         # 由镜像生成器消费的镜像数；SLOW_GROWTH 并行副本数。IMAGES_DATA_PATH_LIST 存在时忽略
+  IMAGE_INTERP_METHOD: !!str gaussian_legendre  # BLUE_MOON 布点方式：linear、gaussian_legendre、gauss_hermite、gauss_laguerre、lobatto、chebyshev
   CONSTR_THRESHOLD: !!float 1.e-5  # 约束收敛限, 单位与具体约束的广义坐标相同.
   REQUIRE_FIXMAN: !!str auto  # `auto` 意为 `BLUE_MOON` 设为 True, `SLOW_GROWTH` 设为False. 可手动设置 True/False.
   # 可选：约束
