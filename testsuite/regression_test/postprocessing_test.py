@@ -249,5 +249,84 @@ class PostprocessingTest(unittest.TestCase):
             )
 
 
+    def test_blue_moon_masks_zero_weight_first_frame(self):
+        """Zero-weight placeholder frames are masked, including NaN forces."""
+        n_frame = 6
+        n_batch = 2
+        temperature = 300.
+        cv_targets = np.asarray(((0.,), (1.,)), dtype=np.float64)
+        constraint_forces = np.broadcast_to(
+            np.asarray((2., 4.), dtype=np.float32)[None, :, None],
+            (n_frame, n_batch, 1),
+        ).copy()
+        geometric_force = np.full((n_frame, n_batch, 1), 0.5, dtype=np.float32)
+        weights = np.ones((n_frame, n_batch), dtype=np.float64)
+        image_weights = np.broadcast_to(
+            np.asarray((0.5, 0.5), dtype=np.float64)[None, :],
+            (n_frame, n_batch),
+        ).copy()
+        # The initial dump is a zero-weight placeholder and may contain
+        # uninitialized forces.
+        weights[0] = 0.
+        constraint_forces[0] = np.nan
+        geometric_force[0] = np.nan
+
+        path = self._path('blue_moon_zero_weight.bin')
+        _write_named_md_dump(
+            path,
+            atomic_numbers=np.ones((n_batch, 1), dtype=np.int64),
+            Fc=constraint_forces,
+            G=geometric_force,
+            w=weights,
+            integral_weights=image_weights,
+        )
+        result = BlueMoonCalculator(path).calculate(
+            cv_values=cv_targets,
+            temperature=temperature,
+            start=0,
+            block_size=1,
+        )
+
+        correction = KB_EV_PER_K * temperature * 0.5
+        expected_force = np.asarray((2., 4.)) + correction
+        self.assertTrue(np.allclose(result.mean_force[:, 0], expected_force))
+        self.assertTrue(np.allclose(result.weight_sum, n_frame - 1))
+        self.assertTrue(np.allclose(
+            result.free_energy,
+            [0.5 * expected_force[0],
+             0.5 * expected_force[0] + 0.5 * expected_force[1]],
+        ))
+        self.assertTrue(np.allclose(result.mean_force_standard_error, 0.))
+
+    def test_blue_moon_rejects_all_zero_weight_image(self):
+        """An image with zero total weight is rejected explicitly."""
+        n_frame = 4
+        n_batch = 2
+        cv_targets = np.asarray(((0.,), (1.,)), dtype=np.float64)
+        constraint_forces = np.ones((n_frame, n_batch, 1), dtype=np.float32)
+        weights = np.ones((n_frame, n_batch), dtype=np.float64)
+        weights[:, 0] = 0.
+        image_weights = np.broadcast_to(
+            np.asarray((0.5, 0.5), dtype=np.float64)[None, :],
+            (n_frame, n_batch),
+        ).copy()
+        path = self._path('blue_moon_zero_image.bin')
+        _write_named_md_dump(
+            path,
+            atomic_numbers=np.ones((n_batch, 1), dtype=np.int64),
+            Fc=constraint_forces,
+            G=np.zeros_like(constraint_forces),
+            w=weights,
+            integral_weights=image_weights,
+        )
+        with self.assertRaises(ValueError) as context:
+            BlueMoonCalculator(path).calculate(
+                cv_values=cv_targets,
+                temperature=300.,
+                start=0,
+            )
+        self.assertIn('zero total weight', str(context.exception))
+
+
 if __name__ == '__main__':
     unittest.main()

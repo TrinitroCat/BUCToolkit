@@ -99,7 +99,12 @@ class BlueMoonCalculator:
             weights: np.ndarray,
             block_size: int | None,
     ) -> np.ndarray | None:
-        """Estimate per-image mean-force errors from weighted block means."""
+        """Estimate per-image mean-force errors from weighted block means.
+
+        Frames with zero weight are allowed and simply do not contribute to
+        their block mean. Blocks whose total weight is zero are ignored; if
+        fewer than two positive-weight blocks remain, ``None`` is returned.
+        """
         if block_size is None:
             return None
         if not isinstance(block_size, int):
@@ -122,12 +127,32 @@ class BlueMoonCalculator:
         )
         weight_blocks = weights.reshape(n_block, block_size, weights.shape[1])
         denominator = np.sum(weight_blocks, axis=1)
-        if np.any(denominator <= 0.):
-            raise ValueError('A Blue-Moon block has non-positive total weight.')
+        positive_blocks = denominator > 0.
+        if not np.any(positive_blocks):
+            raise ValueError('All Blue-Moon blocks have zero total weight.')
+        # Mask zero-weight frames so placeholder forces cannot contaminate the
+        # block mean (0 * NaN would otherwise still be NaN).
+        force_blocks = np.where(
+            weight_blocks[..., None] > 0., force_blocks, 0.
+        )
+        denominator_safe = np.where(positive_blocks, denominator, 1.)
         block_means = np.sum(
             force_blocks * weight_blocks[..., None], axis=1
-        ) / denominator[..., None]
-        return np.std(block_means, axis=0, ddof=1) / np.sqrt(n_block)
+        ) / denominator_safe[..., None]
+        n_images = weights.shape[1]
+        standard_error = np.empty(
+            (n_images, force_samples.shape[-1]), dtype=np.float64
+        )
+        for image_index in range(n_images):
+            valid_blocks = positive_blocks[:, image_index]
+            n_valid_block = int(np.count_nonzero(valid_blocks))
+            if n_valid_block < 2:
+                return None
+            image_means = block_means[valid_blocks, image_index, :]
+            standard_error[image_index] = (
+                np.std(image_means, axis=0, ddof=1) / np.sqrt(n_valid_block)
+            )
+        return standard_error
 
     def calculate(
             self,
@@ -233,12 +258,35 @@ class BlueMoonCalculator:
             weights = np.ones(constraint_forces.shape[:2], dtype=np.float64)
             force_samples = constraint_forces
 
-        if not np.all(np.isfinite(force_samples)):
-            raise ValueError('Blue-Moon force samples contain non-finite values.')
-        if not np.all(np.isfinite(weights)) or np.any(weights <= 0.):
-            raise ValueError('Blue-Moon weights must be positive and finite.')
+        if not np.all(np.isfinite(weights)) or np.any(weights < 0.):
+            raise ValueError('Blue-Moon weights must be non-negative and finite.')
 
         weight_sum = np.sum(weights, axis=0)
+        if np.any(weight_sum <= 0.):
+            zero_images = np.flatnonzero(weight_sum <= 0.).tolist()
+            raise ValueError(
+                f'Blue-Moon images {zero_images} have zero total weight; '
+                'select frames with positive `w` or omit those images.'
+            )
+
+        active = weights > 0.
+        if not np.all(np.isfinite(force_samples[active])):
+            raise ValueError(
+                'Blue-Moon force samples contain non-finite values on '
+                'positive-weight frames.'
+            )
+        if not np.all(np.isfinite(collective_variables[active])):
+            raise ValueError(
+                'Blue-Moon collective variables contain non-finite values on '
+                'positive-weight frames.'
+            )
+        # Mask zero-weight frames so their placeholder forces/CVs cannot enter
+        # either the weighted means or the block standard error.
+        force_samples = np.where(active[..., None], force_samples, 0.)
+        collective_variables = np.where(
+            active[..., None], collective_variables, 0.
+        )
+
         mean_force = np.sum(
             force_samples * weights[..., None], axis=0
         ) / weight_sum[:, None]
