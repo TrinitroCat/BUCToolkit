@@ -14,7 +14,7 @@ import sys
 import time
 import traceback
 import warnings
-from typing import Optional, Dict, Callable, Any, Literal, Sequence, List
+from typing import Optional, Dict, Any, Literal, Sequence, List
 import gc
 import copy
 
@@ -27,6 +27,8 @@ from BUCToolkit.cli.print_logo import generate_display_art
 from BUCToolkit.utils.setup_loggers import has_any_handler
 from BUCToolkit.utils._Element_info import ATOMIC_NUMBER, ATOMIC_SYMBOL
 from BUCToolkit.utils.function_utils import _BaseWrapper, compare_tensors
+from BUCToolkit.utils.function_utils import make_block_wrapper, _BlockedWrapper
+from BUCToolkit.utils.model_wrappers.splitters import get_splitter
 from BUCToolkit.BatchStructures.StructuresIO import structures_io_dumper
 from BUCToolkit.BatchStructures import Batch
 from BUCToolkit.cli._config import (
@@ -56,6 +58,13 @@ CONFIG_DEFAULTS = {
     'VERBOSE': 1,
     'DEVICE': 'cpu',
     'BATCH_SIZE': 1,
+    'N_BATCH_BLOCK': -1,
+    'SPLITTER': 'auto',
+    'GRAD_SPLITTER': 'auto',
+    'SPLITTER_FILE': None,
+    'SPLITTER_NAME': None,
+    'GRAD_SPLITTER_FILE': None,
+    'GRAD_SPLITTER_NAME': None,
     'OUTPUT_ROOT': './output',
     'OUTPUT_POSTFIX': 'Untitled',
     'STRICT_LOAD': True,
@@ -533,6 +542,25 @@ class _CONFIGS(object):
         self.VERBOSE: int = int(self.config.get('VERBOSE', CONFIG_DEFAULTS['VERBOSE']))
         self.DEVICE: str|th.device = self.config.get('DEVICE', CONFIG_DEFAULTS['DEVICE'])
         self.BATCH_SIZE: int = self.config.get('BATCH_SIZE', CONFIG_DEFAULTS['BATCH_SIZE'])
+        self.N_BATCH_BLOCK = int(self.config.get(
+            'N_BATCH_BLOCK', CONFIG_DEFAULTS['N_BATCH_BLOCK']
+        ))
+        self.SPLITTER = self.config.get('SPLITTER', CONFIG_DEFAULTS['SPLITTER'])
+        self.GRAD_SPLITTER = self.config.get(
+            'GRAD_SPLITTER', CONFIG_DEFAULTS['GRAD_SPLITTER']
+        )
+        self.SPLITTER_FILE = self.config.get(
+            'SPLITTER_FILE', CONFIG_DEFAULTS['SPLITTER_FILE']
+        )
+        self.SPLITTER_NAME = self.config.get(
+            'SPLITTER_NAME', CONFIG_DEFAULTS['SPLITTER_NAME']
+        )
+        self.GRAD_SPLITTER_FILE = self.config.get(
+            'GRAD_SPLITTER_FILE', CONFIG_DEFAULTS['GRAD_SPLITTER_FILE']
+        )
+        self.GRAD_SPLITTER_NAME = self.config.get(
+            'GRAD_SPLITTER_NAME', CONFIG_DEFAULTS['GRAD_SPLITTER_NAME']
+        )
 
         # model info
         self.MODEL_NAME: str = self.config.get('MODEL_NAME', 'Untitled')
@@ -800,15 +828,16 @@ class _BaseAPI(_CONFIGS):
     ) -> _BaseWrapper:
         """Create the configured function wrapper around an instantiated model.
 
+        ``N_BATCH_BLOCK > 0`` wraps supported model evaluators with a blocked
+        wrapper. Unsupported evaluators emit a warning and remain unblocked.
+
         Args:
             model: Instantiated base model, or the VASP wrapper itself.
             regular_batch: Select the vibration-analysis PyG batch adapter.
+            hyperparam: Effective model hyperparameters.
 
         Returns:
             A wrapper exposing the standard ``Energy`` and ``Grad`` protocol.
-
-        Raises:
-            ValueError: If a configured custom wrapper import is incomplete.
         """
         if hyperparam is None:
             hyperparam = {
@@ -817,6 +846,13 @@ class _BaseAPI(_CONFIGS):
             }
         model_type = hyperparam['MODEL_TYPE']
         model_wrapper_config = hyperparam['MODEL_WRAPPER_CONFIG']
+        n_batch_block = getattr(self, 'N_BATCH_BLOCK', -1)
+        blocking_warning = (
+            '`N_BATCH_BLOCK` is set but no supported splitter is available '
+            'for this model wrapper; continuing without model-evaluation '
+            'blocking.'
+        )
+
         if model_type == 'vasp':
             # External calculators require a fresh process for each loader
             # batch.  The dedicated loader invokes this callback at its batch
@@ -833,30 +869,92 @@ class _BaseAPI(_CONFIGS):
                 **self._data_loader_configs,
                 'signal_function': model.close,
             }
+            if n_batch_block > 0:
+                try:
+                    get_splitter('vasp')
+                except ValueError:
+                    warnings.warn(
+                        blocking_warning, RuntimeWarning, stacklevel=2
+                    )
             return model
         if model_type == 'custom':
             if self.MODEL_WRAPPER_FILE is None and self.MODEL_WRAPPER_NAME is None:
                 if isinstance(model, _BaseWrapper):
-                    return model
-                raise ValueError(
-                    '`MODEL_TYPE=custom` requires both `MODEL_WRAPPER_FILE` and '
-                    '`MODEL_WRAPPER_NAME`, unless the supplied model already '
-                    'implements `_BaseWrapper`.'
+                    wrapper = model
+                else:
+                    raise ValueError(
+                        '`MODEL_TYPE=custom` requires both `MODEL_WRAPPER_FILE` and '
+                        '`MODEL_WRAPPER_NAME`, unless the supplied model already '
+                        'implements `_BaseWrapper`.'
+                    )
+            else:
+                if self.MODEL_WRAPPER_FILE is None or self.MODEL_WRAPPER_NAME is None:
+                    raise ValueError(
+                        '`MODEL_WRAPPER_FILE` and `MODEL_WRAPPER_NAME` must be '
+                        'provided together for a file-based custom wrapper.'
+                    )
+                from BUCToolkit.cli.main import load_model
+                wrapper_class = load_model(self.MODEL_WRAPPER_FILE, self.MODEL_WRAPPER_NAME)
+                wrapper = wrapper_class(model, **model_wrapper_config)
+                if not isinstance(wrapper, _BaseWrapper):
+                    raise TypeError(
+                        'A custom model wrapper must inherit from `_BaseWrapper`, '
+                        f'but got {type(wrapper)}.'
+                    )
+            if n_batch_block <= 0 or isinstance(wrapper, _BlockedWrapper):
+                return wrapper
+            # If the inner batch BLOCK is toggled on
+            func_keyword = str(getattr(self, 'SPLITTER', 'auto')).lower()
+            grad_keyword = str(getattr(self, 'GRAD_SPLITTER', 'auto')).lower()
+            func_file = getattr(self, 'SPLITTER_FILE', None)
+            func_name = getattr(self, 'SPLITTER_NAME', None)
+            grad_file = getattr(self, 'GRAD_SPLITTER_FILE', None)
+            grad_name = getattr(self, 'GRAD_SPLITTER_NAME', None)
+            try:
+                if func_keyword == 'custom':
+                    if func_file is None or func_name is None:
+                        raise ValueError(
+                            '`SPLITTER=custom` requires both `SPLITTER_FILE` '
+                            'and `SPLITTER_NAME`.'
+                        )
+                    func_splitter = get_splitter(func_name, func_file)
+                else:
+                    func_splitter = get_splitter(func_keyword)
+                if grad_keyword in ('auto', ''):
+                    grad_splitter = func_splitter
+                elif grad_keyword == 'custom':
+                    if grad_file is None and grad_name is None:
+                        grad_splitter = func_splitter
+                    elif grad_file is None or grad_name is None:
+                        raise ValueError(
+                            '`GRAD_SPLITTER=custom` requires both '
+                            '`GRAD_SPLITTER_FILE` and `GRAD_SPLITTER_NAME`, '
+                            'or neither to reuse `SPLITTER`.'
+                        )
+                    else:
+                        grad_splitter = get_splitter(grad_name, grad_file)
+                else:
+                    grad_splitter = get_splitter(grad_keyword)
+                return make_block_wrapper(
+                    wrapper,
+                    func_splitter,
+                    grad_splitter,
+                    n_batch_block,
+                    False,
                 )
-            if self.MODEL_WRAPPER_FILE is None or self.MODEL_WRAPPER_NAME is None:
-                raise ValueError(
-                    '`MODEL_WRAPPER_FILE` and `MODEL_WRAPPER_NAME` must be '
-                    'provided together for a file-based custom wrapper.'
+            except (
+                    AttributeError,
+                    FileNotFoundError,
+                    ImportError,
+                    TypeError,
+                    ValueError,
+            ) as error:
+                warnings.warn(
+                    f'{blocking_warning} ({error})',
+                    RuntimeWarning,
+                    stacklevel=2,
                 )
-            from BUCToolkit.cli.main import load_model
-            wrapper_class = load_model(self.MODEL_WRAPPER_FILE, self.MODEL_WRAPPER_NAME)
-            wrapper = wrapper_class(model, **model_wrapper_config)
-            if not isinstance(wrapper, _BaseWrapper):
-                raise TypeError(
-                    'A custom model wrapper must inherit from `_BaseWrapper`, '
-                    f'but got {type(wrapper)}.'
-                )
-            return wrapper
+                return wrapper
         if model_type == 'mace' or (
                 getattr(self._data_loader, '__name__', None) == 'MACEDataLoader'
         ):  # if one uses MACEDataloader, he must use MACE model
@@ -877,14 +975,58 @@ class _BaseAPI(_CONFIGS):
                     'model_config': model_config,
                 }
             from BUCToolkit.utils.model_wrappers import MACEModelWrapper
-            return MACEModelWrapper(model)
+            wrapper = MACEModelWrapper(model)
+            # check the block scheme
+            if n_batch_block <= 0:
+                return wrapper
+            if self._data_loader is MACEDataLoader:
+                # MACEDataLoader build a fixed graph in priori,
+                # which is hard to split into blocks, so skipped now.
+                splitter_name = 'mace_training'
+            else:
+                splitter_name = 'pyg'
+            try:
+                splitter = get_splitter(splitter_name)
+            except ValueError:
+                warnings.warn(
+                    blocking_warning, RuntimeWarning, stacklevel=2
+                )
+                return wrapper
+            return make_block_wrapper(
+                wrapper, splitter, splitter, n_batch_block, False
+            )
         if model_type == 'pyg_multi':
             from BUCToolkit.utils.model_wrappers import Model_Wrapper_pyg_MultiDevice
-            return Model_Wrapper_pyg_MultiDevice(model, **model_wrapper_config)
+            wrapper = Model_Wrapper_pyg_MultiDevice(model, **model_wrapper_config)
+            if n_batch_block <= 0:
+                return wrapper
+            pyg = get_splitter('pyg')
+            return make_block_wrapper(
+                wrapper, pyg, pyg, n_batch_block, False
+            )
         if regular_batch:
-            return Model_Wrapper_regularBatch_pyg(model, **model_wrapper_config)
+            wrapper = Model_Wrapper_regularBatch_pyg(model, **model_wrapper_config)
+            if n_batch_block <= 0:
+                return wrapper
+            # Now we have not implemented the block split scheme for this wrapper
+            try:
+                splitter = get_splitter('regular_batch')
+            except ValueError:
+                warnings.warn(
+                    blocking_warning, RuntimeWarning, stacklevel=2
+                )
+                return wrapper
+            return make_block_wrapper(
+                wrapper, splitter, splitter, n_batch_block, False
+            )
         # otherwise, as the default, use pyg wrapper
-        return Model_Wrapper_pyg(model, **model_wrapper_config)
+        wrapper = Model_Wrapper_pyg(model, **model_wrapper_config)
+        if n_batch_block <= 0:
+            return wrapper
+        pyg = get_splitter('pyg')
+        return make_block_wrapper(
+                wrapper, pyg, pyg, n_batch_block, False
+            )
 
     def _set_data_type(self, data_type: str) -> None:
         """Store a validated graph data type on a task instance."""

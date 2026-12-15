@@ -11,6 +11,8 @@ from BUCToolkit.BatchStructures import Batch
 
 class Model_Wrapper_pyg(_BaseWrapper):
 
+    _WRAPPER_TYPE = 'pyg'
+
     def __init__(self, model, pos_attr_name='pos',) -> None:
         """
         A format transformer for converting Tensor X into PygData.pos

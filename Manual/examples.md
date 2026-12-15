@@ -73,6 +73,18 @@ is available when no arguments are provided:
 buctoolkit
 ```
 
+Limit model evaluation to blocks with:
+
+```yaml
+N_BATCH_BLOCK: 32
+SPLITTER: pyg
+GRAD_SPLITTER: pyg
+```
+
+`N_BATCH_BLOCK <= 0` disables blocking. Built-in wrappers use the `pyg`
+splitter; the splitter fields apply to custom wrappers. See
+[blocked model evaluation](manual.md#blocked-model-evaluation).
+
 ## Load and Convert Structures
 
 ```python

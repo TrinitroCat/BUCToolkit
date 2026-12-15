@@ -7,6 +7,13 @@ START: !!int 0          # 0: from scratch; 1: load checkpoint from LOAD_CHK_FILE
 VERBOSE: !!int 1        # verbosity level for log output
 DEVICE: !!str cpu       # the device on which the task would run
 BATCH_SIZE: !!int 1     # the batch size of input data during calculation
+N_BATCH_BLOCK: !!int -1  # maximum structures per model-evaluation block; <= 0 disables blocking
+SPLITTER: !!str auto     # custom-wrapper func splitter: auto, basic, pyg, or custom
+GRAD_SPLITTER: !!str auto  # custom-wrapper grad splitter: auto, basic, pyg, or custom
+SPLITTER_FILE: null      # custom func splitter source file; only for SPLITTER=custom
+SPLITTER_NAME: null      # custom func splitter name; only for SPLITTER=custom
+GRAD_SPLITTER_FILE: null  # custom grad splitter source file; only for GRAD_SPLITTER=custom
+GRAD_SPLITTER_NAME: null  # custom grad splitter name; only for GRAD_SPLITTER=custom
 
 # I/O configs
 LOAD_CHK_FILE_PATH: !!str your/model/checkpoint/file/path

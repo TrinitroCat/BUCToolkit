@@ -14,6 +14,13 @@ CONFIG_STUB = {
     "VERBOSE": (1, int, "verbosity level for log output"),
     "DEVICE": ("cpu", str, "the device on which the task would run"),
     "BATCH_SIZE": (1, int, "the batch size of input data during calculation"),
+    "N_BATCH_BLOCK": (-1, int, "maximum number of structures in one model-evaluation block; <= 0 disables blocking"),
+    "SPLITTER": ("auto", str, "func-evaluation batch splitter preset: auto, basic, pyg, or custom"),
+    "GRAD_SPLITTER": ("auto", str, "grad-evaluation batch splitter preset: auto, basic, pyg, or custom"),
+    "SPLITTER_FILE": (None, str, "path to custom func splitter source file"),
+    "SPLITTER_NAME": (None, str, "name of custom func splitter in SPLITTER_FILE"),
+    "GRAD_SPLITTER_FILE": (None, str, "path to custom grad splitter source file"),
+    "GRAD_SPLITTER_NAME": (None, str, "name of custom grad splitter in GRAD_SPLITTER_FILE"),
 
     # I/O configs
     "LOAD_CHK_FILE_PATH": ("your/model/checkpoint/file/path", str, "path of model checkpoint to load"),

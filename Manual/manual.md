@@ -35,6 +35,7 @@ file are resolved relative to that file.
 | `VERBOSE` | non-negative integer | `1` | Text output detail. `0` is silent; higher values print more arrays. [Output example](examples.md#read-and-convert-results) |
 | `DEVICE` | Torch device string | `cpu` | Device used by model and calculation. [API setup](examples.md#common-api-setup) |
 | `BATCH_SIZE` | positive integer | `1` | Structures per loader batch. CMD currently requires `1`. [Batch layout](examples.md#batch-layout) |
+| `N_BATCH_BLOCK` | integer | `-1` | Maximum structures per inner model-evaluation block; non-positive disables blocking. [Blocked model evaluation](#blocked-model-evaluation) |
 
 ### I/O and data fields
 
@@ -225,6 +226,57 @@ are loaded from `MODEL_WRAPPER_FILE` and `MODEL_WRAPPER_NAME` and must inherit
 from `_BaseWrapper`.
 `START`, `LOAD_CHK_FILE_PATH`, and `STRICT_LOAD` control parameter loading.
 See [model and checkpoint](examples.md#configure-a-model-and-checkpoint).
+
+### Blocked model evaluation
+
+`N_BATCH_BLOCK > 0` evaluates supported model wrappers in blocks of at most
+that many structures while preserving the external batch protocol. Values
+`<= 0` disable blocking. Built-in `pyg`, `pyg_multi`, and inference MACE
+wrappers use the paired `pyg` path: each block evaluates Energy and Grad
+together because model inference yields energy and forces together.
+
+For `MODEL_TYPE: custom`, `SPLITTER` and `GRAD_SPLITTER` select splitters. A
+custom wrapper must choose `basic`, `pyg`, or `custom`; the default `auto`
+leaves the splitter unset and warns. `GRAD_SPLITTER: auto` reuses the function
+splitter.
+
+| Field | Values / type | Meaning |
+| --- | --- | --- |
+| `SPLITTER` | `auto`, `basic`, `pyg`, `custom` | Function-evaluation splitter for a custom wrapper. |
+| `GRAD_SPLITTER` | `auto`, `basic`, `pyg`, `custom` | Gradient-evaluation splitter; `auto` reuses `SPLITTER`. |
+| `SPLITTER_FILE`, `SPLITTER_NAME` | path, name | Load a custom function splitter when `SPLITTER=custom`; both are required. |
+| `GRAD_SPLITTER_FILE`, `GRAD_SPLITTER_NAME` | path, name | Load a custom gradient splitter when `GRAD_SPLITTER=custom`; if both are omitted, reuse the function splitter. |
+
+`basic` splits a regular structure batch along the first dimension of `X`.
+`pyg` is the explicit PyG-like graph contract; its graph is always `args[0]`,
+and structure boundaries come from the graph `batch`/`ptr` layout. It slices
+the atom-flattened `X` into per-structure blocks, and the blocked wrapper
+reshapes the assembled gradient back to the caller's `X` layout instead of
+inferring layout from `X.shape`. Generic wrappers evaluate Energy and Grad
+independently, so their extra args and kwargs may differ. PyG/DL wrappers use
+the paired path and require the same call arguments for Energy and Grad. VASP,
+the MACE training loader, the vibration regular-batch wrapper, and custom
+wrappers without a valid splitter warn and continue unblocked. The unsupported
+paths request the reserved names `vasp`, `mace_training`, and `regular_batch`,
+which are not registered presets. Custom wrappers declare `_WRAPPER_TYPE`;
+custom splitter classes declare a matching `_SPLITTER_TYPE`.
+
+Splitter classes expose `_SPLITTER_TYPE`, `cut(...)`, `push(output)`,
+`is_output_completed`, `take_output(dim=0)`, and `reset()`. `cut` returns
+`(block_x, block_args, block_kwargs)` triples and prepares the output list;
+`push` collects block outputs, `take_output` concatenates them once when the
+list is complete, and `reset` restores the initial state after a failed
+evaluation. `is_output_completed` is a plain instance attribute, initially
+True. The wrapper creates separate energy and grad splitter instances.
+
+Python callers can use
+`make_block_wrapper(wrapper, splitter, grad_splitter=None, n_block=1, is_grad_func_contain_y=False)`
+from `BUCToolkit.utils.function_utils`; `get_splitter(name, file_path=None)` from
+`BUCToolkit.utils.model_wrappers.splitters` returns a preset splitter class or
+loads the named class from a file. `make_block_wrapper` selects the paired
+subclass for `_WRAPPER_TYPE='pyg'` or `is_grad_func_contain_y=True`, and the
+independent subclass otherwise. For y-dependent Grad, Energy and Grad must use
+the same call arguments; high-level API integration passes `False`.
 
 ## High-level API Parameters
 

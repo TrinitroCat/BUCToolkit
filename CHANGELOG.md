@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Added global `N_BATCH_BLOCK` model-evaluation blocking: `make_block_wrapper`
+  composites an ordinary `_BaseWrapper` with independent func/grad splitters
+  (`BasicSplitter` and `PygSplitter`) and selects paired or independent blocked
+  subclasses by `_WRAPPER_TYPE`. PyG/DL wrappers evaluate Energy and Grad in
+  one block loop and replay the cached full-batch gradient; generic wrappers
+  evaluate Energy and Grad independently with their own args and kwargs.
+  Splitter classes expose `_SPLITTER_TYPE`, `cut`, `push`,
+  `is_output_completed`, `take_output(dim=0)`, and `reset()`; failed
+  evaluations reset splitter and cache state. `PygSplitter` slices atom-flattened
+  `X` using graph `batch`/`ptr` counts, and the wrapper restores the assembled
+  gradient to the caller's `X` shape. Construction checks
+  `_WRAPPER_TYPE`/`_SPLITTER_TYPE`. The `basic` and `pyg` presets are selected
+  through top-level string keywords; `custom` loads splitter classes via
+  `SPLITTER_FILE`/`SPLITTER_NAME` with paired file/name validation. Unsupported
+  wrappers warn and continue unblocked, and inner wrappers whose Grad consumes
+  y use the explicit `is_grad_func_contain_y` parameter of
+  `make_block_wrapper`; the API integration passes `False`.
 - Reworked constrained MD and NEB around one `ImageData`/`ImageDataLoader`
   data contract: the engines consume regular `(n_images, n_atom, 3)` image sets,
   the CLI builds them with `make_blue_moon_points`/`make_slow_growth_images`/

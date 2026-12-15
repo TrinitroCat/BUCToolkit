@@ -371,6 +371,18 @@ buctoolkit --test fast     # 短步数 smoke 检查, 只检查代码通过性
   自定义 wrapper 必须继承 `_BaseWrapper`。模型文件仍与 wrapper 分离，必要时继续由
   `MODEL_FILE` 和 `MODEL_NAME` 指定。
 
+`N_BATCH_BLOCK` 设置单次内层模型调用评估的最大结构数；`<= 0` 关闭分块。
+`pyg`、`pyg_multi` 和 MACE 推理使用成对 `pyg` 路径，逐块同时评估 Energy 和 Grad，
+因为此类模型推理会同时产出能量和力。自定义 wrapper 使用 `SPLITTER` 和
+`GRAD_SPLITTER`（`basic`、`pyg` 或 `custom`；`auto` 表示未设置自定义分块器）；`custom` 通过
+`SPLITTER_FILE`/`SPLITTER_NAME` 和 `GRAD_SPLITTER_FILE`/`GRAD_SPLITTER_NAME`
+加载代码。通用 wrapper 独立评估 Energy 和 Grad，因此额外 args 和 kwargs 可以不同；
+PyG/DL wrapper 使用成对路径，Energy 和 Grad 必须使用相同调用参数。VASP、MACE 训练 loader、
+振动 regular-batch wrapper，以及没有有效分块器的自定义 wrapper 会发出警告并继续以未分块方式运行。
+这些路径分别请求保留名字 `vasp`、`mace_training`、`regular_batch`；它们目前不在预设表中。
+自定义 wrapper 声明 `_WRAPPER_TYPE`，自定义分块器类声明匹配的 `_SPLITTER_TYPE`；
+不匹配按无效自定义分块器处理并警告跳过。
+
 `DATA_READER_KWARGS` 传给 `DATA_PATH`（以及训练验证集）的结构读取器。
 `FSDATA_READER_KWARGS` 和 `DISP_DATA_READER_KWARGS` 分别独立配置
 `FSDATA_PATH` 和 `DISPDATA_PATH` 的读取器，不会继承 `DATA_READER_KWARGS`。
@@ -441,6 +453,13 @@ START: !!int 0          # 0: 从头开始；1: 从 LOAD_CHK_FILE_PATH 加载检�
 VERBOSE: !!int 1        # 日志输出的详细程度
 DEVICE: !!str cpu       # 任务运行的设备
 BATCH_SIZE: !!int 1     # 计算时输入数据的批大小
+N_BATCH_BLOCK: !!int -1  # 单次模型评估块的最大结构数；<= 0 关闭分块
+SPLITTER: !!str auto     # 自定义 wrapper 的 func 分块器：auto、basic、pyg 或 custom
+GRAD_SPLITTER: !!str auto  # 自定义 wrapper 的 grad 分块器：auto、basic、pyg 或 custom
+###SPLITTER_FILE: null   # 自定义 func 分块器源码文件；仅用于 SPLITTER=custom
+###SPLITTER_NAME: null   # 自定义 func 分块器名称；仅用于 SPLITTER=custom
+###GRAD_SPLITTER_FILE: null  # 自定义 grad 分块器源码文件；仅用于 GRAD_SPLITTER=custom
+###GRAD_SPLITTER_NAME: null  # 自定义 grad 分块器名称；仅用于 GRAD_SPLITTER=custom
 
 # I/O 配置
 LOAD_CHK_FILE_PATH: !!str your/model/checkpoint/file/path
@@ -763,6 +782,21 @@ VASP `structure` plugin 提供的真实能量和力，不读取 OUTCAR，也不�
 [批量并行方案](#批量并行方案)中描述的布局；除非适配器完成了符号转换，否则 `grad_func`
 应返回数学意义上的梯度，而不是物理意义上的力。由此，解析函数、机器学习势函数和外部电子结构
 计算程序可以复用同一组经过优化的底层算法。
+
+对于 Python 包调用者，`BUCToolkit.utils.function_utils.make_block_wrapper` 使用两个
+分块器实例包装普通 wrapper：一个组装 func/Energy 输出，另一个组装 Grad 输出。
+PyG wrapper 和 y 依赖 Grad 契约使用成对子类，在同一块循环中评估 Energy 和 Grad，
+并缓存整批梯度；通用 wrapper 使用独立子类，Energy 和 Grad 分别接收自己的 args 和 kwargs。
+`is_grad_func_contain_y` 要求 Energy 和 Grad 使用相同调用参数；高级 API 集成固定传入 `False`。
+分块器类提供 `_SPLITTER_TYPE`、`cut(...)`、
+`push(output)`、`is_output_completed`、`take_output(dim=0)` 和 `reset()`。`cut` 返回 `(block_x, block_args, block_kwargs)` 三元组并准备输出列表；
+`push` 收集每个块输出；列表完整后由 `take_output` 一次性拼接输出，`reset` 在评估失败后恢复初始状态。
+`make_block_wrapper` 在构造时检查 wrapper 的 `_WRAPPER_TYPE` 与分块器的
+`_SPLITTER_TYPE` 是否匹配，然后创建独立的 energy/grad 分块器实例。`PygSplitter` 按图的
+`batch`/`ptr` 原子分组切分扁平化后的 `X`，blocked wrapper 再将组装后的梯度恢复为调用方的
+`X` 形状。`get_splitter(name, file_path=None)` 在 `file_path`
+为 `None` 时返回预设分块器类，否则从文件加载指定名称的类。自定义 wrapper 声明 `_WRAPPER_TYPE`，自定义分块器类声明匹配的
+`_SPLITTER_TYPE`。
 
 ### 高度可定制的算法
 

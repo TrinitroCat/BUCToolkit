@@ -386,6 +386,24 @@ The executable path keeps model loading and model adaptation separate:
   The custom wrapper must inherit `_BaseWrapper`. The model file remains
   separate and is still selected by `MODEL_FILE` and `MODEL_NAME` when needed.
 
+`N_BATCH_BLOCK` sets the maximum number of structures evaluated in one inner
+model call; values `<= 0` disable blocking. `pyg`, `pyg_multi`, and MACE
+inference use the paired `pyg` path, evaluating Energy and Grad together per
+block because model inference yields energy and forces together. Custom
+wrappers use the `SPLITTER` and `GRAD_SPLITTER` settings (`basic`, `pyg`, or
+`custom`; `auto` leaves a custom splitter unset);
+`custom` loads code through `SPLITTER_FILE`/`SPLITTER_NAME` and
+`GRAD_SPLITTER_FILE`/`GRAD_SPLITTER_NAME`. Generic wrappers evaluate Energy
+and Grad independently, so their extra args and kwargs may differ; PyG/DL
+wrappers use the paired path with the same Energy and Grad call arguments.
+VASP, the MACE training loader, the vibration regular-batch wrapper, and a
+custom wrapper without a valid splitter emit a warning and continue unblocked.
+Those paths request the reserved splitter names `vasp`, `mace_training`, and
+`regular_batch`, which are not registered as presets. Custom wrappers declare
+`_WRAPPER_TYPE`; custom splitter classes declare a matching `_SPLITTER_TYPE`.
+A mismatch is treated as an invalid custom splitter and is skipped with a
+warning.
+
 `DATA_READER_KWARGS` is passed to the structure reader for `DATA_PATH` (and the
 training validation set). `FSDATA_READER_KWARGS` and
 `DISP_DATA_READER_KWARGS` independently configure the readers for
@@ -462,6 +480,13 @@ START: !!int 0          # 0: from scratch; 1: load checkpoint from LOAD_CHK_FILE
 VERBOSE: !!int 1        # verbosity level for log output
 DEVICE: !!str cpu       # the device on which the task would run
 BATCH_SIZE: !!int 1     # the batch size of input data during calculation
+N_BATCH_BLOCK: !!int -1  # maximum structures per model-evaluation block; <= 0 disables blocking
+SPLITTER: !!str auto     # custom-wrapper func splitter: auto, basic, pyg, or custom
+GRAD_SPLITTER: !!str auto  # custom-wrapper grad splitter: auto, basic, pyg, or custom
+###SPLITTER_FILE: null   # custom func splitter source file; only for SPLITTER=custom
+###SPLITTER_NAME: null   # custom func splitter name; only for SPLITTER=custom
+###GRAD_SPLITTER_FILE: null  # custom grad splitter source file; only for GRAD_SPLITTER=custom
+###GRAD_SPLITTER_NAME: null  # custom grad splitter name; only for GRAD_SPLITTER=custom
 
 # I/O configs
 LOAD_CHK_FILE_PATH: !!str your/model/checkpoint/file/path
@@ -788,6 +813,29 @@ energy and gradient calls. For example, a PyG adapter updates the graph coordina
 and presents its energy and forces through the protocol expected by the low-level algorithms. The adapter
 layer provides convenience only; the numerical engines remain usable without a deep-learning model or a
 specific graph framework.
+
+For package callers, `make_block_wrapper` in
+`BUCToolkit.utils.function_utils` composes an ordinary wrapper with two
+splitter instances: one for func/Energy outputs and one for Grad outputs.
+Pyg wrappers and y-dependent Grad contracts use the paired subclass, which
+evaluates Energy and Grad in the same block loop and caches the full-batch
+gradient; generic wrappers use the independent subclass, where Energy and
+Grad receive their own args and kwargs. `is_grad_func_contain_y` requires the
+same call arguments for Energy and Grad; the high-level API integration passes
+`False`. Splitter classes expose `_SPLITTER_TYPE`, `cut(...)`, `push(output)`,
+`is_output_completed`, `take_output(dim=0)`, and `reset()`. `cut` returns
+`(block_x, block_args, block_kwargs)` triples and prepares the output list;
+`push` collects each block output; `take_output` concatenates the collected
+outputs once when the list is complete; `reset` restores the initial state
+after a failed evaluation. `make_block_wrapper` checks that the wrapper
+`_WRAPPER_TYPE` and splitter `_SPLITTER_TYPE` match at construction, then
+creates separate energy/grad splitter instances. `PygSplitter` slices the
+atom-flattened `X` by the graph `batch`/`ptr` counts, and the blocked wrapper
+restores the assembled gradient to the caller's `X` shape. `get_splitter(name,
+file_path=None)` in `BUCToolkit.utils.model_wrappers.splitters` returns a
+preset splitter class when `file_path` is `None`, or loads the named class
+from the file otherwise. Custom wrappers declare `_WRAPPER_TYPE`; custom
+splitter classes declare a matching `_SPLITTER_TYPE`.
 
 For a recent VASP build with the official Python plugin support, use
 `VASP_PluginModel`. On its first call it writes `vasp_plugin.py` in the working directory,

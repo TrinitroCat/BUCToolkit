@@ -32,6 +32,7 @@ CLI 使用 `buctoolkit -i input.yml` 或 `buctoolkit input.yml` 读取 YAML。�
 | `VERBOSE` | 非负整数 | `1` | 文本输出详细程度；`0` 静默，更高值会输出更多数组。[输出示例](examples-zh.md#read-and-convert-results) |
 | `DEVICE` | Torch device 字符串 | `cpu` | 模型和计算所用设备。[API 设置](examples-zh.md#common-api-setup) |
 | `BATCH_SIZE` | 正整数 | `1` | DataLoader 每批结构数；当前 CMD 要求为 `1`。[batch 形状](examples-zh.md#batch-layout) |
+| `N_BATCH_BLOCK` | 整数 | `-1` | 单次内层模型评估块的最大结构数；非正值关闭分块。[模型分块评估](#模型分块评估) |
 
 ### I/O 与数据参数
 
@@ -195,6 +196,44 @@ API 不再读取。两种 CMD 都要求 `BATCH_SIZE: 1`。也可以用
 `vasp` 使用由 `MODEL_WRAPPER_CONFIG` 配置的外部进程包装器。自定义包装器通过
 `MODEL_WRAPPER_FILE` 和 `MODEL_WRAPPER_NAME` 加载，且必须继承 `_BaseWrapper`。
 `START`、`LOAD_CHK_FILE_PATH` 和 `STRICT_LOAD` 控制参数读取。参见[模型与 checkpoint](examples-zh.md#configure-a-model-and-checkpoint)。
+
+### 模型分块评估
+
+`N_BATCH_BLOCK > 0` 时，支持的模型 wrapper 会以不超过该值的结构数为块评估，外部 batch 协议不变。
+非正值关闭分块。内置 `pyg`、`pyg_multi` 和推理 MACE wrapper 使用成对 `pyg` 路径：
+逐块同时评估 Energy 和 Grad，因为此类模型推理会同时产出能量和力。
+
+`MODEL_TYPE: custom` 使用 `SPLITTER` 和 `GRAD_SPLITTER`；自定义 wrapper 必须选择
+`basic`、`pyg` 或 `custom`；默认的 `auto` 表示未选择分块器，会发出警告。`GRAD_SPLITTER: auto`
+复用函数分块器。
+
+| 参数 | 取值/类型 | 说明 |
+| --- | --- | --- |
+| `SPLITTER` | `auto`、`basic`、`pyg`、`custom` | 自定义 wrapper 的函数评估分块器。 |
+| `GRAD_SPLITTER` | `auto`、`basic`、`pyg`、`custom` | 梯度评估分块器；`auto` 复用 `SPLITTER`。 |
+| `SPLITTER_FILE`、`SPLITTER_NAME` | 路径、名称 | `SPLITTER=custom` 时加载自定义函数分块器；两者必须同时提供。 |
+| `GRAD_SPLITTER_FILE`、`GRAD_SPLITTER_NAME` | 路径、名称 | `GRAD_SPLITTER=custom` 时加载自定义梯度分块器；两者都未提供时复用函数分块器。 |
+
+`basic` 沿 `X` 第一维切分规则结构批次。`pyg` 是显式 PyG 风格图协议；其 graph 固定为
+`args[0]`，结构边界来自图的 `batch`/`ptr` 布局。它按原子分组切分扁平化后的 `X`，
+blocked wrapper 在组装后按调用方的原始 `X` 形状恢复梯度，不再根据 `X.shape` 推断布局。
+通用 wrapper 独立评估 Energy 和 Grad，因此额外 args 和 kwargs 可以不同；PyG/DL wrapper
+使用成对路径，Energy 和 Grad 必须使用相同的调用参数。VASP、MACE 训练 loader、振动
+regular-batch wrapper，以及没有有效分块器的自定义 wrapper 会发出警告并以未分块方式运行。
+不支持的路径会请求保留名字 `vasp`、`mace_training`、`regular_batch`；它们目前不在预设表中。
+自定义 wrapper 声明 `_WRAPPER_TYPE`，自定义分块器类声明匹配的 `_SPLITTER_TYPE`。
+
+分块器类提供 `_SPLITTER_TYPE`、`cut(...)`、`push(output)`、`is_output_completed`、
+`take_output(dim=0)` 和 `reset()`。`cut` 返回 `(block_x, block_args, block_kwargs)` 三元组并准备输出列表；
+`push` 收集块输出，列表完整后由 `take_output` 一次性拼接，`reset` 在评估失败后恢复初始状态；
+`is_output_completed` 是普通实例属性，初始为 True。wrapper 分别为 energy 和 grad 创建独立的分块器实例。
+
+Python 调用者可使用 `BUCToolkit.utils.function_utils.make_block_wrapper`，签名为
+`make_block_wrapper(wrapper, splitter, grad_splitter=None, n_block=1, is_grad_func_contain_y=False)`。
+`BUCToolkit.utils.model_wrappers.splitters.get_splitter(name, file_path=None)` 用于获取预设分块器类，
+或从文件加载指定名称的类。`make_block_wrapper` 对 `_WRAPPER_TYPE='pyg'` 或
+`is_grad_func_contain_y=True` 选择成对子类，否则选择独立评估子类。y 依赖 Grad 要求
+Energy 和 Grad 使用相同调用参数；高级 API 集成固定传入 `False`。
 
 ## 高级 API 参数
 
