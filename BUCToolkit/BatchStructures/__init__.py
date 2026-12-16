@@ -10,7 +10,6 @@ from BUCToolkit.BatchStructures.StructuresIO import (
     ArrayDumpReader,
     ArrayDumpReaderOld,
     read_dump_arrays,
-    read_dump_arrays_old,
     read_dump_segments,
     read_freq,
     read_mc_traj,
@@ -46,7 +45,6 @@ def convert_dump(input_path, output_path, kind, overwrite=False):
 
 __all__ = [
     "read_dump_arrays",
-    "read_dump_arrays_old",
     "read_dump_segments",
     "read_freq",
     "read_opt_structures",

@@ -18,6 +18,7 @@ class Model_Wrapper_pyg_MultiDevice(_BaseWrapper):
     The pyg wrapper of multi-device version.
     """
     __slots__ = ('_model', 'forces', 'X', )
+    _WRAPPER_TYPE = 'pyg'
     grad_enabled = True  # caller grad mode shared with all persistent workers
 
     def __init__(self, model, pos_attr_name='pos', devices_list: List[str] = None,

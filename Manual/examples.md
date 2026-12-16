@@ -73,6 +73,18 @@ is available when no arguments are provided:
 buctoolkit
 ```
 
+Limit model evaluation to blocks with:
+
+```yaml
+N_BATCH_BLOCK: 32
+SPLITTER: pyg
+GRAD_SPLITTER: pyg
+```
+
+`N_BATCH_BLOCK <= 0` disables blocking. Built-in wrappers use the `pyg`
+splitter; the splitter fields apply to custom wrappers. See
+[blocked model evaluation](manual.md#blocked-model-evaluation).
+
 ## Load and Convert Structures
 
 ```python
@@ -242,8 +254,8 @@ runner.run(MyModel)
 
 ## Blue-Moon CMD
 
-Blue Moon pairs initial and final structures, interpolates `N_IMAGES` images, and
-uses `ISFSPyGDataLoader`:
+Blue Moon pairs initial and final structures, builds `N_IMAGES` images with
+`make_blue_moon_points`, and uses `ImageDataLoader`:
 
 ```yaml
 TASK: CMD
@@ -256,22 +268,35 @@ MD:
   ENSEMBLE: NVT
   CONSTR_MD_SCHEME: BLUE_MOON
   N_IMAGES: 8
+  IMAGE_INTERP_METHOD: gaussian_legendre
   CONSTRAINTS_FILE: ./constraints.py
   CONSTRAINTS_FUNC: constr_func
 ```
 
 ```python
 from BUCToolkit.api.ConstrainedMolecularDynamics import ConstrainedMolecularDynamics
-from BUCToolkit.api.DataLoaders import ISFSPyGDataLoader
+from BUCToolkit.api.DataLoaders import ImageDataLoader, make_blue_moon_points
 
 runner = ConstrainedMolecularDynamics('./cmd.yml')
 runner.set_constr_func(constr_func)
-runner.set_dataset({'dataIS': initial_data, 'dataFS': final_data})
-runner.set_dataloader(ISFSPyGDataLoader)
+images = make_blue_moon_points(
+    initial_data, final_data, constr_func,
+    n_points=8, method='gaussian_legendre',
+)
+runner.set_dataset(images)
+runner.set_dataloader(ImageDataLoader)
 runner.run(MyModel)
 ```
 
 Initial and final pairs must have matching atom counts and atomic-number order.
+The generated `ImageData` carries the final integration weights, which the CMD
+API records in the `integral_weights` column. To supply explicit custom images,
+use `IMAGES_DATA_PATH_LIST` with `IMAGES_WEIGHTS` (CLI) or pass an `ImageData`
+list to `ImageDataLoader`. Each CLI path is one image set/batch; `IMAGES_WEIGHTS`
+may be a flat list reused for every batch or a nested list with one weight list
+per batch. Batches whose structure/weight counts or image counts disagree are
+skipped with a warning. This path ignores `N_IMAGES` and is mutually exclusive
+with `FSDATA_PATH`.
 
 ## Vibrational Analysis
 
@@ -291,11 +316,12 @@ finite-difference/autograd route and output.
 
 ```python
 from BUCToolkit.api.NEB import ClimbingImageNudgedElasticBand
-from BUCToolkit.api.DataLoaders import ISFSPyGDataLoader
+from BUCToolkit.api.DataLoaders import ImageDataLoader, make_neb_points
 
 runner = ClimbingImageNudgedElasticBand('./neb.yml')
-runner.set_dataset({'dataIS': initial_data, 'dataFS': final_data})
-runner.set_dataloader(ISFSPyGDataLoader)
+images = make_neb_points(initial_data, final_data, n_intermediate=3)
+runner.set_dataset(images)
+runner.set_dataloader(ImageDataLoader)
 runner.run(MyModel)
 ```
 
@@ -313,8 +339,21 @@ runner.set_dimer_init_direction(X_diff)  # optional; X_DIFF_ATTR also works
 runner.run(MyModel, mode='ts')
 ```
 
-For CLI input files, `DISPDATA_PATH` uses `DISP_DATA_READER_KWARGS`; when it is
-absent, `FSDATA_PATH` uses `FSDATA_READER_KWARGS`.
+For CLI input files, select the algorithm with `TRANSITION_STATE.ALGO` and
+`TASK: TS`. The initial direction comes from `DISPDATA_PATH` when provided,
+otherwise from the interpolated IS/FS midpoint given by `FSDATA_PATH`, otherwise
+a random direction is generated. A direction read from either source is attached
+to the data attribute named by `TRANSITION_STATE.X_DIFF_ATTR` (default
+`x_dimer`). `DISPDATA_PATH` uses `DISP_DATA_READER_KWARGS`; `FSDATA_PATH` uses
+`FSDATA_READER_KWARGS`.
+
+```yaml
+TASK: TS
+DATA_PATH: ./initial.bs
+DISPDATA_PATH: ./direction.bs
+TRANSITION_STATE:
+  ALGO: KRYLOV
+```
 
 ## Metropolis Monte Carlo
 
@@ -490,13 +529,17 @@ from BUCToolkit.Postprocessing.vibrational_spectrum import VibrationalSpectrumCa
 trajectory = MDTrajectory('./cmd.bin', indices=-1, is_copy=True)
 print(trajectory.available_columns)
 
-free_energy = BlueMoonCalculator(trajectory).calculate(
+# The CMD API stores the final `integral_weights` column. Pass
+# `integral_weights=[...]` explicitly when the trajectory has no such column.
+free_energies = BlueMoonCalculator(trajectory).calculate(
     cv_func=constr_func,
     temperature=298.15,
     use_fixman=False,
     image_order=None,
 )
-work = ConstraintWorkCalculator(trajectory).calculate(
+# Each BlueMoonResult exposes the analytic path and a uniform plotting grid.
+cv_grid, fep_values = free_energies[0].free_energy(n_points=50)
+works = ConstraintWorkCalculator(trajectory).calculate(
     cv_func=constr_func,
     temperature=298.15,
     start=0,
@@ -504,12 +547,14 @@ work = ConstraintWorkCalculator(trajectory).calculate(
     stride=1,
     integration='right',
 )
-spectrum = VibrationalSpectrumCalculator(
+spectra = VibrationalSpectrumCalculator(
     trajectory,
     sample_spacing_fs=10.,
 ).calculate()
 ```
 
+Each calculator returns a list of results, one for every independent trajectory
+segment (batch) in file order, even when the file contains only one segment.
 These calculators can use dumped columns or supplied collective-variable
 values. Frame ranges use `start`, exclusive `stop`, and positive `stride`; the
 complete accepted options and result fields are documented in source

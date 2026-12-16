@@ -1509,53 +1509,6 @@ def read_dump_segments(
     )
 
 
-def _merge_uniform_dump_segments(segments: List[dict]) -> dict:
-    """Merge segments that share identical metadata and dynamic schemas.
-
-    Static metadata is copied once from the first segment. Dynamic cycle lists
-    are then concatenated in segment order. The merge is intentionally refused
-    if a later segment changes either its header or its ordered column names,
-    because flattening such segments would discard their association.
-
-    Args:
-        segments: Segment dictionaries returned by
-            :func:`read_dump_segments` or :func:`_read_dump_segments`.
-
-    Returns:
-        One dictionary containing the shared static arrays and concatenated
-        dynamic cycle lists. An empty input returns an empty dictionary.
-
-    Raises:
-        ValueError: If static metadata or ordered dynamic names differ between
-            segments.
-    """
-    if not segments:
-        return {}
-    reference_header = segments[0]['header']
-    reference_names = tuple(segments[0]['data'])
-    output = dict(reference_header)
-    output.update({name: [] for name in reference_names})
-
-    for segment_index, segment in enumerate(segments):
-        header = segment['header']
-        if tuple(header) != tuple(reference_header) or any(
-                not np.array_equal(header[name], reference_header[name])
-                for name in reference_header
-        ):
-            raise ValueError(
-                f'Segment {segment_index} has different static metadata. Use '
-                f'read_dump_segments() to retain per-segment headers.'
-            )
-        if tuple(segment['data']) != reference_names:
-            raise ValueError(
-                f'Segment {segment_index} has different dynamic columns. Use '
-                f'read_dump_segments() to retain the individual schemas.'
-            )
-        for name in reference_names:
-            output[name].extend(segment['data'][name])
-    return output
-
-
 def read_dump_arrays(
         path: str,
         indices: List[int]|slice|int = -1,
@@ -1594,9 +1547,32 @@ def read_dump_arrays(
         RuntimeError: If the file cannot be opened or an array group cannot be
             parsed by :class:`ArrayDumpReader`.
     """
-    return _merge_uniform_dump_segments(
-        read_dump_segments(path, indices=indices, is_copy=is_copy)
-    )
+    segments = read_dump_segments(path, indices=indices, is_copy=is_copy)
+    if not segments:
+        return {}
+    reference_header = segments[0]['header']
+    reference_names = tuple(segments[0]['data'])
+    output = dict(reference_header)
+    output.update({name: [] for name in reference_names})
+
+    for segment_index, segment in enumerate(segments):
+        header = segment['header']
+        if tuple(header) != tuple(reference_header) or any(
+                not np.array_equal(header[name], reference_header[name])
+                for name in reference_header
+        ):
+            raise ValueError(
+                f'Segment {segment_index} has different static metadata. Use '
+                f'read_dump_segments() to retain per-segment headers.'
+            )
+        if tuple(segment['data']) != reference_names:
+            raise ValueError(
+                f'Segment {segment_index} has different dynamic columns. Use '
+                f'read_dump_segments() to retain the individual schemas.'
+            )
+        for name in reference_names:
+            output[name].extend(segment['data'][name])
+    return output
 
 
 def read_freq(path: str) -> Dict[str, List[th.Tensor]]:
@@ -1654,36 +1630,6 @@ def read_freq(path: str) -> Dict[str, List[th.Tensor]]:
         for name, array in zip(names, cycles[0]):
             output[name].append(th.from_numpy(array.copy()))
     return output
-
-
-def read_dump_arrays_old(
-        path: str,
-        indices: List[int] | slice | int = -1,
-        is_copy: bool = True,
-) -> dict:
-    """Read a uniform legacy DB 1.0 header/data dump.
-
-    The function preserves the stored array layout and merges appended
-    segments only when their static metadata and ordered columns match.
-    Unnamed dynamic arrays are exposed under positional string keys. Use
-    :func:`read_md_traj_old` or :func:`read_mc_traj_old` when the producing
-    framework is known and semantic column names are required.
-
-    Args:
-        path: Path to a legacy DB 1.0 motion dump containing alternating
-            header/data groups.
-        indices: Cycle selection applied independently to every data group. A
-            negative integer reads all cycles.
-        is_copy: Whether arrays are copied out of the underlying memory map.
-
-    Returns:
-        Dictionary containing the shared named or positionally reconstructed
-        header arrays and every dynamic column as a list of cycle arrays.
-    """
-    segments = _read_dump_segments(
-        path, ArrayDumpReaderOld, indices=indices, is_copy=is_copy
-    )
-    return _merge_uniform_dump_segments(segments)
 
 
 def _split_dump_columns(header: dict, data: dict) -> Tuple[dict, int]:

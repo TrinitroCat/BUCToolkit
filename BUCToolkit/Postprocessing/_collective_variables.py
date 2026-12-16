@@ -7,16 +7,31 @@
 
 from __future__ import annotations
 
-from typing import Callable
+from typing import Any, Callable, Dict
 
 import numpy as np
 import torch as th
 
-from .trajectory import MDTrajectory
+from .trajectory import (
+    _segment_by_image,
+    _segment_frame_indices,
+    _require_segment_columns,
+    _segment_stack,
+)
 
 
-def _as_cv_vector(value) -> np.ndarray:
-    """Convert one CV-function result to a finite one-dimensional vector."""
+def _as_cv_vector(value: Any) -> np.ndarray:
+    """Convert one CV-function result to a finite one-dimensional vector.
+
+    Args:
+        value: Scalar, sequence, or tensor returned by a CV function.
+
+    Returns:
+        Finite one-dimensional NumPy array.
+
+    Raises:
+        ValueError: If the result is empty or contains non-finite values.
+    """
     if isinstance(value, (tuple, list)):
         arrays = [np.asarray(item.detach().cpu() if isinstance(item, th.Tensor) else item) for item in value]
         value = np.concatenate([array.reshape(-1) for array in arrays])
@@ -31,14 +46,26 @@ def _as_cv_vector(value) -> np.ndarray:
 
 
 def _normalize_supplied_cv_values(
-        values,
-        trajectory: MDTrajectory,
+        values: Any,
+        n_frames: int,
+        n_images: int,
         frame_indices: np.ndarray,
 ) -> np.ndarray:
-    """Normalize user-supplied CV values to ``(selected_frame, image, cv)``."""
+    """Normalize user-supplied CV values to ``(selected_frame, image, cv)``.
+
+    Args:
+        values: Explicit CV values supplied by the caller.
+        n_frames: Number of dumped frames in the segment.
+        n_images: Number of structures/images in the segment.
+        frame_indices: Selected frame indices.
+
+    Returns:
+        Array with shape ``(selected_frame, image, cv)``.
+
+    Raises:
+        ValueError: If the supplied shape is not compatible with the segment.
+    """
     values = np.asarray(values, dtype=np.float64)
-    n_frames = trajectory.n_frames
-    n_images = trajectory.n_images
 
     if values.ndim == 1:
         if n_images == 1 and values.shape[0] == n_frames:
@@ -85,9 +112,9 @@ def _normalize_supplied_cv_values(
 
 
 def resolve_cv_trajectory(
-        trajectory: MDTrajectory,
+        segment: Dict[str, Any],
         cv_func: Callable[[th.Tensor], th.Tensor] | None = None,
-        cv_values=None,
+        cv_values: Any = None,
         cv_column: str | None = None,
         start: int = 0,
         stop: int | None = None,
@@ -98,6 +125,21 @@ def resolve_cv_trajectory(
     Exactly one source must be selected: explicit ``cv_values``, a named dump
     ``cv_column``, or a differentiable/PyTorch ``cv_func`` evaluated on dumped
     coordinates.
+
+    Args:
+        segment: Per-segment trajectory data mapping.
+        cv_func: CV function evaluated on dumped coordinates.
+        cv_values: Explicit CV values.
+        cv_column: Name of a dumped CV/target column.
+        start: First dumped frame included.
+        stop: Exclusive final dumped frame, or ``None``.
+        stride: Positive dumped-frame stride.
+
+    Returns:
+        Array with shape ``(selected_frame, image, n_cv)``.
+
+    Raises:
+        ValueError: If the source selection or supplied data is invalid.
     """
     selected_sources = sum(
         source is not None for source in (cv_func, cv_values, cv_column)
@@ -106,13 +148,19 @@ def resolve_cv_trajectory(
         raise ValueError(
             'Exactly one of `cv_func`, `cv_values`, or `cv_column` must be provided.'
         )
-    frame_indices = trajectory.frame_indices(start, stop, stride)
+    frame_indices = _segment_frame_indices(segment, start, stop, stride)
+    n_frames = segment['n_frames']
+    n_images = segment['n_images']
 
     if cv_values is not None:
-        return _normalize_supplied_cv_values(cv_values, trajectory, frame_indices)
+        return _normalize_supplied_cv_values(
+            cv_values, n_frames, n_images, frame_indices
+        )
 
     if cv_column is not None:
-        values = trajectory.stack(cv_column, start=start, stop=stop, stride=stride)
+        values = _segment_stack(
+            segment, cv_column, start=start, stop=stop, stride=stride
+        )
         values = np.asarray(values, dtype=np.float64)
         if values.ndim == 2:
             values = values[..., None]
@@ -127,8 +175,10 @@ def resolve_cv_trajectory(
             raise ValueError(f'CV dump column {cv_column!r} contains non-finite values.')
         return values
 
-    trajectory.require_columns('X')
-    coordinates = trajectory.by_image('X', start=start, stop=stop, stride=stride)
+    _require_segment_columns(segment, 'X')
+    coordinates = _segment_by_image(
+        segment, 'X', start=start, stop=stop, stride=stride
+    )
     by_image = []
     expected_n_cv = None
     with th.no_grad():

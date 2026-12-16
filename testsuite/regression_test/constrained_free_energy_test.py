@@ -147,15 +147,24 @@ class ConstrainedFreeEnergyTest(unittest.TestCase):
             is_grad_func_contain_y=True,
         )
 
-        result = BlueMoonCalculator(output_path).calculate(
+        # The low-level ConstrNVT runner does not write the generator's
+        # `integral_weights` column, so supply the trapezoid weights for the
+        # uniformly spaced targets explicitly.
+        trapezoid_weights = np.full(n_image, 1.0 / (n_image - 1.0))
+        trapezoid_weights[0] = trapezoid_weights[-1] = 0.5 / (n_image - 1.0)
+        results = BlueMoonCalculator(output_path).calculate(
             cv_values=targets.numpy(),
             temperature=self.TEMPERATURE,
             start=int(0.3 * n_step / 2),
             block_size=50,
+            integral_weights=trapezoid_weights,
         )
+        self.assertEqual(len(results), 1)
+        result = results[0]
         self.assertTrue(np.all(np.isfinite(result.mean_force)))
-        self.assertTrue(np.all(np.isfinite(result.free_energy)))
-        return float(result.free_energy[-1])
+        _, free_energy = result.free_energy()
+        self.assertTrue(np.all(np.isfinite(free_energy)))
+        return float(free_energy[-1])
 
     def _run_jarzynski(self, output_path: str) -> float:
         """Run parallel moving-CV trajectories and return the Jarzynski barrier."""
@@ -213,10 +222,12 @@ class ConstrainedFreeEnergyTest(unittest.TestCase):
             (-1. + frame_time / duration)[:, None, None],
             (n_step, n_trajectory, 1),
         )
-        result = ConstraintWorkCalculator(output_path).calculate(
+        results = ConstraintWorkCalculator(output_path).calculate(
             cv_values=protocol,
             temperature=self.TEMPERATURE,
         )
+        self.assertEqual(len(results), 1)
+        result = results[0]
         self.assertTrue(np.all(np.isfinite(result.work)))
         self.assertTrue(np.isfinite(result.jarzynski_free_energy))
         return float(result.jarzynski_free_energy)

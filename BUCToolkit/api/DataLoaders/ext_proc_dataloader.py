@@ -8,17 +8,11 @@ from typing import Any, Dict, Callable, List, Self, Tuple, Literal, Sequence
 
 import torch as th
 
-from BUCToolkit.utils._CheckModules import check_module
 from BUCToolkit.BatchStructures import Batch
 from .pyg_dataloader import PyGDataLoader
 
 
-# check modules
-_pyg = check_module('torch_geometric.data')
-if _pyg is not None:
-    pygBatch = _pyg.Batch
-else:
-    pygBatch = Batch
+pygBatch = Batch
 
 
 class ExtProcDataLoader(PyGDataLoader):

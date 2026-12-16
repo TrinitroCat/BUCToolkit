@@ -9,11 +9,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from os import PathLike
-from typing import Literal, Sequence
+from typing import List, Literal, Sequence
 
 import numpy as np
 
-from .trajectory import MDTrajectory, as_md_trajectory
+from .trajectory import (
+    MDTrajectory,
+    _segment_by_image,
+    as_md_trajectory,
+)
 
 
 _FS_INV_TO_WAVENUMBER = 1.0e15 / 2.99792458e10
@@ -52,6 +56,7 @@ class VibrationalSpectrumCalculator:
     The velocity autocorrelation function is evaluated using the
     Wiener--Khinchin FFT identity, including the unbiased ``N-lag`` time-origin
     normalization. A second real FFT produces the one-sided cosine spectrum.
+    Each trajectory segment/batch is independent and is calculated separately.
 
     Args:
         trajectory: Binary MD path or an already loaded :class:`MDTrajectory`.
@@ -164,6 +169,104 @@ class VibrationalSpectrumCalculator:
             autocorrelation /= autocorrelation[0]
         return autocorrelation
 
+    @staticmethod
+    def _calculate_segment(
+            segment: dict,
+            sample_spacing_fs: float,
+            start: int = 0,
+            stop: int | None = None,
+            stride: int = 1,
+            max_lag: int | None = None,
+            mass_weighted: bool = True,
+            remove_center_of_mass: bool = True,
+            detrend: bool = False,
+            normalize_vacf: bool = True,
+            window: Literal['hann', 'hamming', 'blackman'] | Sequence[float] | None = 'hann',
+            n_fft: int | None = None,
+            clip_negative: bool = False,
+    ) -> VibrationalSpectrumResult:
+        """Calculate per-image VACFs and FFT spectra for one segment.
+
+        Args:
+            segment: Per-segment trajectory data mapping.
+            sample_spacing_fs: Physical time in femtoseconds between two dumped
+                frames.
+            start: First dumped frame included.
+            stop: Exclusive final dumped frame, or ``None``.
+            stride: Positive stride between selected dumped frames.
+            max_lag: Number of VACF lag points retained, including zero.
+            mass_weighted: Multiply atomic velocities by ``sqrt(mass)``.
+            remove_center_of_mass: Remove each frame's mass-weighted center-of-
+                mass velocity.
+            detrend: Remove the time mean of every remaining velocity
+                component.
+            normalize_vacf: Divide each image's VACF by its zero-lag value.
+            window: VACF apodization name, explicit values, or ``None``.
+            n_fft: FFT size used for the final spectrum.
+            clip_negative: Replace negative noisy spectral values by zero.
+
+        Returns:
+            :class:`VibrationalSpectrumResult` for this segment.
+
+        Raises:
+            ValueError: If the velocity column is absent, frame selection is
+                empty, or FFT parameters are invalid.
+        """
+        velocities = _segment_by_image(
+            segment, 'V', start=start, stop=stop, stride=stride
+        )
+        masses = segment['masses']
+        vacf = np.stack([
+            VibrationalSpectrumCalculator._calculate_vacf(
+                image_velocity,
+                image_mass,
+                mass_weighted=mass_weighted,
+                remove_center_of_mass=remove_center_of_mass,
+                detrend=detrend,
+                normalize=normalize_vacf,
+            )
+            for image_velocity, image_mass in zip(velocities, masses)
+        ], axis=0)
+
+        n_selected_frame = vacf.shape[1]
+        if max_lag is None:
+            max_lag = n_selected_frame
+        if not isinstance(max_lag, int):
+            raise TypeError(f'`max_lag` must be int or None, but got {type(max_lag)}.')
+        if max_lag <= 1 or max_lag > n_selected_frame:
+            raise ValueError(
+                f'`max_lag` must satisfy 1 < max_lag <= {n_selected_frame}, '
+                f'but got {max_lag}.'
+            )
+        vacf = vacf[:, :max_lag]
+        window_values = VibrationalSpectrumCalculator._window_values(window, max_lag)
+
+        if n_fft is None:
+            n_fft = 1 << (max_lag - 1).bit_length()
+        if not isinstance(n_fft, int):
+            raise TypeError(f'`n_fft` must be int or None, but got {type(n_fft)}.')
+        if n_fft < max_lag:
+            raise ValueError(f'`n_fft` ({n_fft}) must be at least max_lag ({max_lag}).')
+
+        effective_spacing = sample_spacing_fs * stride
+        spectrum = effective_spacing * np.real(np.fft.rfft(
+            vacf * window_values[None, :],
+            n=n_fft,
+            axis=1,
+        ))
+        if clip_negative:
+            spectrum = np.maximum(spectrum, 0.)
+        frequency_fs_inv = np.fft.rfftfreq(n_fft, d=effective_spacing)
+
+        return VibrationalSpectrumResult(
+            lag_time_fs=np.arange(max_lag, dtype=np.float64) * effective_spacing,
+            vacf=vacf,
+            frequency_fs_inv=frequency_fs_inv,
+            frequency_thz=frequency_fs_inv * 1000.,
+            wavenumber_cm1=frequency_fs_inv * _FS_INV_TO_WAVENUMBER,
+            spectrum=spectrum,
+        )
+
     def calculate(
             self,
             start: int = 0,
@@ -177,7 +280,7 @@ class VibrationalSpectrumCalculator:
             window: Literal['hann', 'hamming', 'blackman'] | Sequence[float] | None = 'hann',
             n_fft: int | None = None,
             clip_negative: bool = False,
-    ) -> VibrationalSpectrumResult:
+    ) -> List[VibrationalSpectrumResult]:
         """Calculate per-image VACFs and their one-sided FFT spectra.
 
         Args:
@@ -202,61 +305,31 @@ class VibrationalSpectrumCalculator:
             clip_negative: Replace negative noisy spectral values by zero.
 
         Returns:
-            :class:`VibrationalSpectrumResult` containing per-image and mean
-            VACFs/spectra.
+            List of :class:`VibrationalSpectrumResult`, one for each
+            trajectory segment in file order.
+
+        Raises:
+            ValueError: If the velocity column is absent, frame selection is
+                empty, or FFT parameters are invalid.
         """
-        velocities = self.trajectory.by_image('V', start=start, stop=stop, stride=stride)
-        masses = self.trajectory.masses
-        vacf = np.stack([
-            self._calculate_vacf(
-                image_velocity,
-                image_mass,
+        return [
+            self._calculate_segment(
+                segment,
+                self.sample_spacing_fs,
+                start=start,
+                stop=stop,
+                stride=stride,
+                max_lag=max_lag,
                 mass_weighted=mass_weighted,
                 remove_center_of_mass=remove_center_of_mass,
                 detrend=detrend,
-                normalize=normalize_vacf,
+                normalize_vacf=normalize_vacf,
+                window=window,
+                n_fft=n_fft,
+                clip_negative=clip_negative,
             )
-            for image_velocity, image_mass in zip(velocities, masses)
-        ], axis=0)
-
-        n_selected_frame = vacf.shape[1]
-        if max_lag is None:
-            max_lag = n_selected_frame
-        if not isinstance(max_lag, int):
-            raise TypeError(f'`max_lag` must be int or None, but got {type(max_lag)}.')
-        if max_lag <= 1 or max_lag > n_selected_frame:
-            raise ValueError(
-                f'`max_lag` must satisfy 1 < max_lag <= {n_selected_frame}, '
-                f'but got {max_lag}.'
-            )
-        vacf = vacf[:, :max_lag]
-        window_values = self._window_values(window, max_lag)
-
-        if n_fft is None:
-            n_fft = 1 << (max_lag - 1).bit_length()
-        if not isinstance(n_fft, int):
-            raise TypeError(f'`n_fft` must be int or None, but got {type(n_fft)}.')
-        if n_fft < max_lag:
-            raise ValueError(f'`n_fft` ({n_fft}) must be at least max_lag ({max_lag}).')
-
-        effective_spacing = self.sample_spacing_fs * stride
-        spectrum = effective_spacing * np.real(np.fft.rfft(
-            vacf * window_values[None, :],
-            n=n_fft,
-            axis=1,
-        ))
-        if clip_negative:
-            spectrum = np.maximum(spectrum, 0.)
-        frequency_fs_inv = np.fft.rfftfreq(n_fft, d=effective_spacing)
-
-        return VibrationalSpectrumResult(
-            lag_time_fs=np.arange(max_lag, dtype=np.float64) * effective_spacing,
-            vacf=vacf,
-            frequency_fs_inv=frequency_fs_inv,
-            frequency_thz=frequency_fs_inv * 1000.,
-            wavenumber_cm1=frequency_fs_inv * _FS_INV_TO_WAVENUMBER,
-            spectrum=spectrum,
-        )
+            for segment in self.trajectory.segments
+        ]
 
 
 __all__ = ['VibrationalSpectrumCalculator', 'VibrationalSpectrumResult']

@@ -35,6 +35,7 @@ file are resolved relative to that file.
 | `VERBOSE` | non-negative integer | `1` | Text output detail. `0` is silent; higher values print more arrays. [Output example](examples.md#read-and-convert-results) |
 | `DEVICE` | Torch device string | `cpu` | Device used by model and calculation. [API setup](examples.md#common-api-setup) |
 | `BATCH_SIZE` | positive integer | `1` | Structures per loader batch. CMD currently requires `1`. [Batch layout](examples.md#batch-layout) |
+| `N_BATCH_BLOCK` | integer | `-1` | Maximum structures per inner model-evaluation block; non-positive disables blocking. [Blocked model evaluation](#blocked-model-evaluation) |
 
 ### I/O and data fields
 
@@ -54,6 +55,9 @@ file are resolved relative to that file.
 | `DATA_READER_KWARGS` | mapping | Extra keyword arguments for the reader of `DATA_PATH` and `VAL_SET_PATH`. It is not inherited by the other data paths. |
 | `FSDATA_PATH` | path | Final-state data for paired tasks such as NEB and Blue-Moon CMD. [Blue-Moon CMD](examples.md#blue-moon-cmd) |
 | `FSDATA_READER_KWARGS` | mapping | Extra keyword arguments for the reader of `FSDATA_PATH` only. |
+| `IMAGES_DATA_PATH_LIST` | list of paths | CLI-only CMD batch paths. Each entry is one image set/batch; all structures read from it are merged. Mutually exclusive with `FSDATA_PATH`/`FSDATA_READER_KWARGS`; `N_IMAGES` is ignored. |
+| `IMAGES_DATA_READER_KWARGS` | mapping | CLI-only reader keyword arguments for every `IMAGES_DATA_PATH_LIST` entry. |
+| `IMAGES_WEIGHTS` | list | CLI-only final weights: a flat list reused for every batch, or a nested list with one weight list per batch. Mismatched batches are skipped with a warning. |
 | `DISPDATA_PATH` | path | Initial direction/displacement data for DIMER, KRYLOV, and KRYDYN TS searches. |
 | `DISP_DATA_READER_KWARGS` | mapping | Extra keyword arguments for the reader of `DISPDATA_PATH` only. |
 | `VAL_SET_PATH` | path | Explicit training validation set. |
@@ -104,6 +108,7 @@ file are resolved relative to that file.
 | `LINESEARCH_THRES` | float | `0.02` | Exact-line-search threshold. |
 | `LINESEARCH_FACTOR` | float | `0.5` | Backtracking shrink factor. |
 | `REQUIRE_GRAD` | boolean | `false` | Enable autograd for the energy function. |
+| `DUMP_QUANTITIES`, `LOG_QUANTITIES` | list of str or `null` | `null` | Optimizer-dump and logger selections; null/omitted uses engine defaults (`Energy,X,Force` / `Energy,E_diff,F_eps,X,X_grad`). Allowed: `Energy`, `X`, `Force`, `E_diff`, `F_eps`, `X_grad`. |
 
 ### `TRANSITION_STATE`
 
@@ -136,7 +141,9 @@ registers an explicit direction that takes precedence over this attribute.
 `KRYLOV` fixes `steplength_sheme` to `trust_region`; the other schemes in the
 low-level class remain experimental and are not exposed through the API.
 For CLI TS inputs, `DISPDATA_PATH` is read with `DISP_DATA_READER_KWARGS`;
-when it is absent, `FSDATA_PATH` is read with `FSDATA_READER_KWARGS`. See
+when it is absent, `FSDATA_PATH` is read with `FSDATA_READER_KWARGS`. The
+direction read from either source is attached to the data attribute named by
+`X_DIFF_ATTR`; when neither source is given, a random direction is used. See
 [transition-state search](examples.md#transition-state-search).
 
 ### `VIBRATION`
@@ -153,7 +160,7 @@ when it is absent, `FSDATA_PATH` is read with `FSDATA_READER_KWARGS`. See
 | Field | Values / type | Default | Meaning |
 | --- | --- | --- | --- |
 | `ALGO` | `CI-NEB` | `CI-NEB` | NEB algorithm. |
-| `N_IMAGES` | positive integer | `7` | Path images. |
+| `N_IMAGES` | positive integer | `7` | Intermediate images; the image set contains `N_IMAGES + 2` images including both endpoints. |
 | `SPRING_CONST` | float | `5.0` | Elastic spring constant. |
 | `OPTIMIZER` | `FIRE` | `FIRE` | Image optimizer. |
 | `OPTIMIZER_CONFIGS` | mapping | `{}` | Extra low-level optimizer options. |
@@ -161,6 +168,7 @@ when it is absent, `FSDATA_PATH` is read with `FSDATA_READER_KWARGS`. See
 | `E_THRESHOLD`, `F_THRESHOLD` | float | `1e-3`, `0.05` | Energy and force thresholds. |
 | `MAXITER` | positive integer | `20` | Maximum NEB iterations. |
 | `REQUIRE_GRAD` | boolean | `false` | Enable autograd. |
+| `DUMP_QUANTITIES`, `LOG_QUANTITIES` | list of str or `null` | `null` | Optimizer-dump and logger selections; null/omitted uses engine defaults, and top-level values override `OPTIMIZER_CONFIGS`. Allowed: `Energy`, `X`, `Force`, `E_diff`, `F_eps`, `X_grad`. |
 
 ### `MD` and constrained MD
 
@@ -173,21 +181,28 @@ when it is absent, `FSDATA_PATH` is read with `FSDATA_READER_KWARGS`. See
 | `MAX_STEP`               | positive integer                        | implementation default | Integration steps.                                                                                                                                                                                                     |
 | `T_INIT`                 | positive float, K                       | `298.15`               | Initial/target temperature.                                                                                                                                                                                            |
 | `OUTPUT_COORDS_PER_STEP` | positive integer                        | `1`                    | Coordinate dump interval.                                                                                                                                                                                              |
+| `DUMP_QUANTITIES`, `LOG_QUANTITIES` | list of str or `null`         | `null`                 | Trajectory columns and logger fields; `null` uses the engine defaults. MD defaults are `Energy,X,V,Force` and `Energy,Ek,temperature,X,V`; CMD defaults also include `Fc` and enabled Fixman `G`,`w`. Allowed names follow the selected engine. |
 | `MOVE_TO_CENTER_FREQ`    | integer                                 | `-1` low-level         | Centering interval; non-positive disables it.                                                                                                                                                                          |
 | `CONSTRAINTS_FILE`       | path                                    | absent                 | Python file containing constraints.                                                                                                                                                                                    |
 | `CONSTRAINTS_FUNC`       | function name                           | absent                 | Constraint function in that file.                                                                                                                                                                                      |
 | `CONSTRAINTS_VAL_FUNC`   | function name or `null`                 | `null`                 | Optional `constr_val(t)` or `constr_val(t, c0)` target; `c0` is `constr_func(X_init)` for each initialization. `null` preserves the initial-value behaviour. [Constraint functions](examples.md#constraint-functions)  |
 | `REQUIRE_GRAD`           | boolean                                 | `false`                | Enable autograd.                                                                                                                                                                                                       |
 | `CONSTR_MD_SCHEME`       | `SLOW_GROWTH`, `BLUE_MOON`              | template value         | CMD scheme.                                                                                                                                                                                                            |
-| `N_IMAGES`               | positive integer                        | `1` or template value  | Blue-Moon interpolation images; Slow-growth parallel copies. Use `1` for one trajectory. [Slow growth](examples.md#slow-growth-cmd)                                                                                    |
+| `N_IMAGES`               | positive integer                        | `1` or template value  | Image count consumed by the image-set generator; Slow-growth parallel copies. Ignored for `IMAGES_DATA_PATH_LIST`. [Slow growth](examples.md#slow-growth-cmd)                                                          |
+| `IMAGE_INTERP_METHOD`    | `linear`, `gaussian_legendre`, `gauss_hermite`, `gauss_laguerre`, `lobatto`, `chebyshev` | `gaussian_legendre` | BLUE_MOON image placement used when generating images. |
 | `CONSTR_THRESHOLD`       | positive float or `'auto'`              | `'auto'`               | Constraints convergence threshold. Units are determined by specific constraints formulae. `'auto'` estimates the achievable floor at initialization.                                                                   |
 | `REQUIRE_FIXMAN`         | boolean or "auto"                       | `"auto"`               | # `auto` means `True` for `BLUE_MOON` and False for `SLOW_GROWTH`. One may also set True/False manually.                                                                                                               |
 
 
 For CLI CMD, `BLUE_MOON` reads paired `DATA_PATH`/`FSDATA_PATH` (with
-`DATA_READER_KWARGS`/`FSDATA_READER_KWARGS`) and uses `ISFSPyGDataLoader`;
-`SLOW_GROWTH` reads only `DATA_PATH` and uses `PyGDataLoader`. Both current CMD
-paths require `BATCH_SIZE: 1`.
+`DATA_READER_KWARGS`/`FSDATA_READER_KWARGS`), builds the image sets with
+`make_blue_moon_points`, and uses `ImageDataLoader`; `SLOW_GROWTH` reads only
+`DATA_PATH`, copies the structures with `make_slow_growth_images`, and uses the
+same loader. `N_IMAGES` configures the generator, not the API. Both paths
+require `BATCH_SIZE: 1`. Alternatively, `IMAGES_DATA_PATH_LIST` (with
+`IMAGES_DATA_READER_KWARGS` and optional `IMAGES_WEIGHTS`) supplies explicit
+images for CMD and ignores `N_IMAGES`; it is mutually exclusive with the
+`FSDATA_*` keys.
 
 ### `MC`
 
@@ -203,6 +218,7 @@ paths require `BATCH_SIZE: 1`.
 | `T_SCHEME_PARAM`          | float                                              | scheme-dependent | Schedule parameter.                                                            |
 | `OUTPUT_COORDS_PER_STEP`  | positive integer                                   | `1`              | Output interval.                                                               |
 | `MOVE_TO_CENTER_FREQ`     | integer                                            | `-1`             | Centering interval; non-positive disables it.                                  |
+| `DUMP_QUANTITIES`, `LOG_QUANTITIES` | list of str or `null` | `null` | MC trajectory columns and logger fields; null/omitted uses engine defaults (`Energy,X` / `Energy,delta_E,is_accept,temperature,X`). Allowed: `Energy`, `X`, `delta_E`, `is_accept`, `temperature`. |
 
 ### Model fields
 
@@ -216,6 +232,57 @@ are loaded from `MODEL_WRAPPER_FILE` and `MODEL_WRAPPER_NAME` and must inherit
 from `_BaseWrapper`.
 `START`, `LOAD_CHK_FILE_PATH`, and `STRICT_LOAD` control parameter loading.
 See [model and checkpoint](examples.md#configure-a-model-and-checkpoint).
+
+### Blocked model evaluation
+
+`N_BATCH_BLOCK > 0` evaluates supported model wrappers in blocks of at most
+that many structures while preserving the external batch protocol. Values
+`<= 0` disable blocking. Built-in `pyg`, `pyg_multi`, and inference MACE
+wrappers use the paired `pyg` path: each block evaluates Energy and Grad
+together because model inference yields energy and forces together.
+
+For `MODEL_TYPE: custom`, `SPLITTER` and `GRAD_SPLITTER` select splitters. A
+custom wrapper must choose `basic`, `pyg`, or `custom`; the default `auto`
+leaves the splitter unset and warns. `GRAD_SPLITTER: auto` reuses the function
+splitter.
+
+| Field | Values / type | Meaning |
+| --- | --- | --- |
+| `SPLITTER` | `auto`, `basic`, `pyg`, `custom` | Function-evaluation splitter for a custom wrapper. |
+| `GRAD_SPLITTER` | `auto`, `basic`, `pyg`, `custom` | Gradient-evaluation splitter; `auto` reuses `SPLITTER`. |
+| `SPLITTER_FILE`, `SPLITTER_NAME` | path, name | Load a custom function splitter when `SPLITTER=custom`; both are required. |
+| `GRAD_SPLITTER_FILE`, `GRAD_SPLITTER_NAME` | path, name | Load a custom gradient splitter when `GRAD_SPLITTER=custom`; if both are omitted, reuse the function splitter. |
+
+`basic` splits a regular structure batch along the first dimension of `X`.
+`pyg` is the explicit PyG-like graph contract; its graph is always `args[0]`,
+and structure boundaries come from the graph `batch`/`ptr` layout. It slices
+the atom-flattened `X` into per-structure blocks, and the blocked wrapper
+reshapes the assembled gradient back to the caller's `X` layout instead of
+inferring layout from `X.shape`. Generic wrappers evaluate Energy and Grad
+independently, so their extra args and kwargs may differ. PyG/DL wrappers use
+the paired path and require the same call arguments for Energy and Grad. VASP,
+the MACE training loader, the vibration regular-batch wrapper, and custom
+wrappers without a valid splitter warn and continue unblocked. The unsupported
+paths request the reserved names `vasp`, `mace_training`, and `regular_batch`,
+which are not registered presets. Custom wrappers declare `_WRAPPER_TYPE`;
+custom splitter classes declare a matching `_SPLITTER_TYPE`.
+
+Splitter classes expose `_SPLITTER_TYPE`, `cut(...)`, `push(output)`,
+`is_output_completed`, `take_output(dim=0)`, and `reset()`. `cut` returns
+`(block_x, block_args, block_kwargs)` triples and prepares the output list;
+`push` collects block outputs, `take_output` concatenates them once when the
+list is complete, and `reset` restores the initial state after a failed
+evaluation. `is_output_completed` is a plain instance attribute, initially
+True. The wrapper creates separate energy and grad splitter instances.
+
+Python callers can use
+`make_block_wrapper(wrapper, splitter, grad_splitter=None, n_block=1, is_grad_func_contain_y=False)`
+from `BUCToolkit.utils.function_utils`; `get_splitter(name, file_path=None)` from
+`BUCToolkit.utils.model_wrappers.splitters` returns a preset splitter class or
+loads the named class from a file. `make_block_wrapper` selects the paired
+subclass for `_WRAPPER_TYPE='pyg'` or `is_grad_func_contain_y=True`, and the
+independent subclass otherwise. For y-dependent Grad, Energy and Grad must use
+the same call arguments; high-level API integration passes `False`.
 
 ## High-level API Parameters
 
@@ -330,18 +397,29 @@ paired-state, and external-process loader mappings.
 
 `PyGDataLoader` and `DglGraphLoader` take a `data` mapping, `batch_size`,
 `device`, `shuffle`, `is_train`, and optional `data_names`.
-`ISFSPyGDataLoader` takes paired `dataIS`/`dataFS`, `batch_size`, `device`, and
-optional `data_names`. MACE loaders use the same split with model-specific data.
+`ImageDataLoader` takes `{'data': [ImageData, ...]}`, validates the items, and
+yields one image set per iteration. `ISFSPyGDataLoader` is retained for legacy
+paired data. MACE loaders use the same split with model-specific data.
 
 `Postprocessing.MDTrajectory` takes a binary trajectory path, `indices`, and
-`is_copy`; it exposes columns, atomic numbers, masses, frame/image selection,
-and stacking. `BlueMoonCalculator` consumes a trajectory and selects image
-order, collective-variable values or columns, frame range, temperature, and
-Fixman weighting. `ConstraintWorkCalculator` selects CV values/columns,
-temperature, frame range, stride, integration rule, force sign, and
-common-protocol tolerance. `VibrationalSpectrumCalculator` takes a trajectory
-and `sample_spacing_fs`; its calculation accepts velocity columns, frame range,
-window, and normalization options. See [post-processing examples](examples.md#postprocessing).
+`is_copy`; it reads every appended header/data segment independently and
+exposes per-segment headers, columns, atomic numbers, masses, frame/image
+selection, and stacking. `BlueMoonCalculator` consumes a trajectory and
+selects image order, collective-variable values or columns, frame range,
+temperature, Fixman weighting, and `integral_weights` read from the
+trajectory or supplied explicitly; it does not infer an integration rule.
+The free-energy path is reconstructed from an L2 Legendre fit of the mean
+force using the supplied quadrature weights and analytic Legendre
+integration. `BlueMoonResult.make_fep(fit_order=-1)` returns the analytic
+path callable, and `BlueMoonResult.free_energy(n_points=50)` returns
+`(cv_grid, free_energy)` on a uniform CV grid.
+`ConstraintWorkCalculator` selects CV values/columns, temperature, frame
+range, stride, integration rule, force sign, and common-protocol tolerance.
+`VibrationalSpectrumCalculator` takes a trajectory and `sample_spacing_fs`;
+its calculation accepts velocity columns, frame range, window, and
+normalization options. Each calculator returns a list of results, one per
+independent trajectory segment in file order. See
+[post-processing examples](examples.md#postprocessing).
 
 ## Further reference
 

@@ -9,15 +9,9 @@ from typing import Any, Dict, List, Self, Tuple, Literal, Sequence
 import numpy as np
 import torch as th
 
-from BUCToolkit.utils._CheckModules import check_module
 from BUCToolkit.BatchStructures import Batch
 
-# check modules
-_pyg = check_module('torch_geometric.data')
-if _pyg is not None:
-    pygBatch = _pyg.Batch
-else:
-    pygBatch = Batch
+pygBatch = Batch
 
 
 class PyGDataLoader:
@@ -62,9 +56,6 @@ class PyGDataLoader:
             data_names: Sequence[str] | None = None
     ) -> None:
 
-        # check module
-        if pygBatch is None:
-            raise ImportError('`PyGDataLoader` requires package `torch-geometric` which could not be imported.')
         self.data: List = data['data']
         self.is_train = is_train
         if is_train:
@@ -160,9 +151,6 @@ class ISFSPyGDataLoader:
             data_names: Sequence[str] | None = None
     ) -> None:
 
-        # check module
-        if pygBatch is None:
-            raise ImportError('`PyGDataLoader` requires package `torch-geometric` which could not be imported.')
         self.dataIS: List = data['dataIS']
         self.dataFS: List = data['dataFS']
         self.data_names = data_names

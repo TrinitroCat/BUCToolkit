@@ -194,6 +194,7 @@ class CI_NEB:
             require_grad = False,
             output_grad: bool = False,
             fixed_atom_tensor: Optional[th.Tensor] = None,
+            X_pnts: Optional[th.Tensor] = None,
     ):
         """
         run CI-NEB algo.
@@ -210,6 +211,9 @@ class CI_NEB:
             require_grad: bool, if True, autograd will be turned on for func(X, *func_args, **func_kwargs) calculation.
             output_grad: whether output gradient
             fixed_atom_tensor: (n_atom, n_dim), mask of fixed atoms
+            X_pnts: optional pre-built image path with shape
+                (N_images + 2, n_atom, n_dim). When omitted, a linear
+                interpolation between X_init and X_fin is used.
 
         Returns:
 
@@ -246,17 +250,35 @@ class CI_NEB:
         X_init = X_init.to(self.device)
         X_fin = X_fin.to(self.device)
         # Selective dynamics for interpolation
-        if len(fixed_atom_tensor.shape) != 2:
-            fixed_atom_tensor.squeeze_(0)
         if fixed_atom_tensor is None:
             atom_masks = th.ones_like(X_init, device=self.device)
-        elif fixed_atom_tensor.shape == X_init.shape:
-            atom_masks = fixed_atom_tensor.to(self.device)
         else:
-            raise RuntimeError(f'fixed_atom_tensor (shape: {fixed_atom_tensor.shape}) does not have the same shape of X (shape: {X_init.shape}).')
+            if fixed_atom_tensor.ndim != 2:
+                fixed_atom_tensor = fixed_atom_tensor.squeeze(0)
+            if fixed_atom_tensor.shape != X_init.shape:
+                raise RuntimeError(
+                    f'fixed_atom_tensor (shape: {fixed_atom_tensor.shape}) does '
+                    f'not have the same shape of X (shape: {X_init.shape}).'
+                )
+            atom_masks = fixed_atom_tensor.to(self.device)
 
         # interpolation images
-        X_pnts: th.Tensor = linear_interpolation_tens(X_init, X_fin, self.N_images + 2, atom_masks)  # (N_img, n_atom, n_dim)
+        if X_pnts is None:
+            X_pnts = linear_interpolation_tens(
+                X_init, X_fin, self.N_images + 2, atom_masks
+            )  # (N_img, n_atom, n_dim)
+        else:
+            X_pnts = th.as_tensor(X_pnts, device=self.device)
+            if X_pnts.ndim != 3 or tuple(X_pnts.shape[1:]) != tuple(X_init.shape):
+                raise ValueError(
+                    '`X_pnts` must have shape (N_images + 2, n_atom, n_dim), '
+                    f'but got {tuple(X_pnts.shape)}.'
+                )
+            if X_pnts.shape[0] != self.N_images + 2:
+                raise ValueError(
+                    f'`X_pnts` contains {X_pnts.shape[0]} images, but '
+                    f'`N_images + 2` is {self.N_images + 2}.'
+                )
         #plist = list()  # TEST <<<<
 
         # Main Loop

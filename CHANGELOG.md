@@ -1,7 +1,74 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 (2026-12-16)
 
+- Completed `DUMP_QUANTITIES`/`LOG_QUANTITIES` input and API wiring for every
+  BaseMotion-backed task: `RELAXATION`, `NEB`, `MD`/`CMD`, and `MC` now accept
+  the same selections as `TRANSITION_STATE`. All fields accept `null`/omission
+  to use engine defaults (including MD/CMD constraint and Fixman fields), while
+  `NEB` top-level values override matching `OPTIMIZER_CONFIGS` keys. Updated
+  input stubs, templates, README, manuals, and regression coverage.
+- `StructureOptimization` now selects `RELAXATION` or `TRANSITION_STATE` from
+  the requested `mode` instead of dropping one section at construction, so
+  `run(mode=...)`, `relax()`, and `ts()` dispatch independently. Unsupported or
+  missing `ALGO` values now raise explicit field errors, and case-insensitive
+  `ALGO` names are accepted.
+- CLI TS direction data from `DISPDATA_PATH` or `FSDATA_PATH` is attached to
+  the data attribute named by `TRANSITION_STATE.X_DIFF_ATTR` without treating
+  `X_DIFF_ATTR` as an enable switch; when no direction source is provided the
+  data is left untouched and the API uses its random-direction fallback.
+- Updated the TS input templates with all supported `ALGO` choices and
+  KRYLOV/KRYDYN parameters, and documented CLI TS direction sources and
+  `X_DIFF_ATTR` attachment in the manual and examples. Added CLI/API
+  regression coverage for all TS solvers and mode dispatch.
+- Reworked Blue-Moon free-energy postprocessing: the mean force on the CV
+  nodes is fitted with a weighted L2 Legendre expansion using all sample nodes
+  and the existing `integral_weights` quadrature weights, then integrated
+  analytically so `BlueMoonResult` exposes the continuous free-energy path via
+  `make_fep(fit_order=-1)` and a uniformly resampled `(cv_grid, free_energy)`
+  through `free_energy(n_points=50)`. The old node-wise cumulative
+  `free_energy` array was removed.
+- Reworked post-processing trajectory I/O for multi-batch dump files:
+  `MDTrajectory` now reads every appended header/data segment independently
+  through `read_dump_segments` instead of merging headers, retains each
+  segment's own metadata and columns, and exposes per-segment layout. The
+  three post-processing calculators loop over segments and return one result
+  per independent batch as `List[Result]`, even for a single segment. Removed
+  the pre-release `read_dump_arrays_old` API and inlined the uniform-segment
+  merge into `read_dump_arrays`.
+- Added global `N_BATCH_BLOCK` model-evaluation blocking: `make_block_wrapper`
+  composites an ordinary `_BaseWrapper` with independent func/grad splitters
+  (`BasicSplitter` and `PygSplitter`) and selects paired or independent blocked
+  subclasses by `_WRAPPER_TYPE`. PyG/DL wrappers evaluate Energy and Grad in
+  one block loop and replay the cached full-batch gradient; generic wrappers
+  evaluate Energy and Grad independently with their own args and kwargs.
+  Splitter classes expose `_SPLITTER_TYPE`, `cut`, `push`,
+  `is_output_completed`, `take_output(dim=0)`, and `reset()`; failed
+  evaluations reset splitter and cache state. `PygSplitter` slices atom-flattened
+  `X` using graph `batch`/`ptr` counts, and the wrapper restores the assembled
+  gradient to the caller's `X` shape. Construction checks
+  `_WRAPPER_TYPE`/`_SPLITTER_TYPE`. The `basic` and `pyg` presets are selected
+  through top-level string keywords; `custom` loads splitter classes via
+  `SPLITTER_FILE`/`SPLITTER_NAME` with paired file/name validation. Unsupported
+  wrappers warn and continue unblocked, and inner wrappers whose Grad consumes
+  y use the explicit `is_grad_func_contain_y` parameter of
+  `make_block_wrapper`; the API integration passes `False`.
+- Reworked constrained MD and NEB around one `ImageData`/`ImageDataLoader`
+  data contract: the engines consume regular `(n_images, n_atom, 3)` image sets,
+  the CLI builds them with `make_blue_moon_points`/`make_slow_growth_images`/
+  `make_neb_points`/`make_custom_images`, and `N_IMAGES` is no longer read by
+  the motion APIs.
+- Blue-Moon final integration weights are now stored in the trajectory as the
+  `integral_weights` column; `BlueMoonCalculator` reads that column or accepts
+  explicit weights and no longer infers a rule from the CV path. The old
+  `integration=` parameter, `segment_free_energy`, and preset auto-detection
+  were removed.
+- Added CLI-only `IMAGES_DATA_PATH_LIST`, `IMAGES_DATA_READER_KWARGS`, and
+  `IMAGES_WEIGHTS` for explicit custom image sets, mutually exclusive with
+  `FSDATA_PATH`/`FSDATA_READER_KWARGS`. Each path is one batch; weights may be
+  a flat list reused for every batch or nested per batch, and batches with
+  mismatched structure/weight counts or image counts are skipped with a
+  warning instead of aborting the run.
 - The central `main` MD and CMD tests now build samples with non-uniform masses:
   every atom is drawn with equal probability from the light, medium and heavy
   groups H / Al / Pd (a uniform draw split at 1/3 and 2/3). The equipartition

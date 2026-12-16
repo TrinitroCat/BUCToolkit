@@ -9,13 +9,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from os import PathLike
-from typing import Callable, Literal
+from typing import Any, Callable, List, Literal
 
 import numpy as np
 import torch as th
 
 from ._collective_variables import resolve_cv_trajectory
-from .trajectory import MDTrajectory, as_md_trajectory
+from .trajectory import (
+    MDTrajectory,
+    _require_segment_columns,
+    _segment_stack,
+    as_md_trajectory,
+)
 
 
 _KB_EV_PER_K = 8.617333262145e-5
@@ -47,7 +52,8 @@ class ConstraintWorkCalculator:
     The first dumped ``Fc`` value is an initialization placeholder. Therefore
     the default ``'right'`` rule pairs the transition
     ``xi[n-1] -> xi[n]`` with ``Fc[n]``. Alternative quadratures are provided
-    for timestep-convergence studies.
+    for timestep-convergence studies. Each trajectory segment/batch is
+    independent and is calculated separately.
 
     Args:
         trajectory: Binary constrained-MD path or loaded
@@ -73,10 +79,11 @@ class ConstraintWorkCalculator:
         free_energy = float(-log_average / beta)
         return exponential_work, exponential_average, free_energy
 
-    def calculate(
-            self,
+    @staticmethod
+    def _calculate_segment(
+            segment: dict,
             cv_func: Callable[[th.Tensor], th.Tensor] | None = None,
-            cv_values=None,
+            cv_values: Any = None,
             cv_column: str | None = None,
             temperature: float | None = None,
             start: int = 0,
@@ -87,44 +94,35 @@ class ConstraintWorkCalculator:
             require_common_protocol: bool = True,
             protocol_atol: float = 1e-4,
     ) -> ConstraintWorkResult:
-        """Calculate work histories and an optional Jarzynski estimate.
+        """Calculate constraint work for one trajectory segment.
 
         Args:
+            segment: Per-segment trajectory data mapping.
             cv_func: CV function evaluated independently on every dumped
-                structure. It should use the same definition and ordering as
-                the constrained MD run.
-            cv_values: Explicit CV values. Accepted shapes are
-                ``(frame, image, cv)``, ``(image, cv)`` for fixed image values,
-                and their documented scalar-CV reductions.
+                structure.
+            cv_values: Explicit CV values.
             cv_column: Name of a custom dumped CV/target column.
-            temperature: Initial canonical temperature in kelvin. If supplied,
-                calculate ``<exp(-beta W)>`` and
-                ``Delta F = -log(<exp(-beta W)>)/beta``.
+            temperature: Initial canonical temperature in kelvin.
             start: First dumped frame included.
             stop: Exclusive final dumped frame.
-            stride: Positive dumped-frame stride. Accurate driven work normally
-                requires every MD step to be dumped; a larger stride performs a
-                correspondingly coarse quadrature.
-            integration: Force sampling rule for each CV increment. ``'right'``
-                matches the current constrained-MD dump staging.
+            stride: Positive dumped-frame stride.
+            integration: Force sampling rule for each CV increment.
             force_sign: Optional convention conversion applied to ``Fc``.
-            require_common_protocol: Require all batch trajectories to follow
-                the same CV target sequence before taking a Jarzynski ensemble
-                average.
+            require_common_protocol: Require all batch trajectories in this
+                segment to follow the same CV target sequence.
             protocol_atol: Absolute tolerance for the common-protocol check.
 
         Returns:
-            :class:`ConstraintWorkResult`. Work quantities are in eV when each
-            ``Fc[k]`` is in eV per unit of ``CV[k]``.
+            :class:`ConstraintWorkResult` for this segment.
 
         Raises:
             ValueError: If fewer than two frames are selected, dimensions do
                 not match, temperature is invalid, or batch trajectories do
                 not share one protocol when required.
         """
-        self.trajectory.require_columns('Fc')
+        _require_segment_columns(segment, 'Fc')
         collective_variables = resolve_cv_trajectory(
-            self.trajectory,
+            segment,
             cv_func=cv_func,
             cv_values=cv_values,
             cv_column=cv_column,
@@ -133,7 +131,7 @@ class ConstraintWorkCalculator:
             stride=stride,
         )
         constraint_forces = np.asarray(
-            self.trajectory.stack('Fc', start=start, stop=stop, stride=stride),
+            _segment_stack(segment, 'Fc', start=start, stop=stop, stride=stride),
             dtype=np.float64,
         )
         if constraint_forces.ndim == 2:
@@ -187,7 +185,7 @@ class ConstraintWorkCalculator:
         )
         work_increment = np.sum(work_increment_by_constraint, axis=-1)
         cumulative_work = np.concatenate((
-            np.zeros((1, self.trajectory.n_images), dtype=np.float64),
+            np.zeros((1, segment['n_images']), dtype=np.float64),
             np.cumsum(work_increment, axis=0),
         ), axis=0)
         work = cumulative_work[-1]
@@ -204,7 +202,7 @@ class ConstraintWorkCalculator:
                 )
             beta = 1. / (_KB_EV_PER_K * temperature)
             exponential_work, exponential_average, jarzynski_free_energy = (
-                self._stable_exponential_average(work, beta)
+                ConstraintWorkCalculator._stable_exponential_average(work, beta)
             )
 
         return ConstraintWorkResult(
@@ -218,6 +216,74 @@ class ConstraintWorkCalculator:
             exponential_average=exponential_average,
             jarzynski_free_energy=jarzynski_free_energy,
         )
+
+    def calculate(
+            self,
+            cv_func: Callable[[th.Tensor], th.Tensor] | None = None,
+            cv_values: Any = None,
+            cv_column: str | None = None,
+            temperature: float | None = None,
+            start: int = 0,
+            stop: int | None = None,
+            stride: int = 1,
+            integration: Literal['right', 'left', 'trapezoid'] = 'right',
+            force_sign: float = 1.,
+            require_common_protocol: bool = True,
+            protocol_atol: float = 1e-4,
+    ) -> List[ConstraintWorkResult]:
+        """Calculate work histories and optional Jarzynski estimates.
+
+        Args:
+            cv_func: CV function evaluated independently on every dumped
+                structure. It should use the same definition and ordering as
+                the constrained MD run.
+            cv_values: Explicit CV values. Accepted shapes are
+                ``(frame, image, cv)``, ``(image, cv)`` for fixed image values,
+                and their documented scalar-CV reductions.
+            cv_column: Name of a custom dumped CV/target column.
+            temperature: Initial canonical temperature in kelvin. If supplied,
+                calculate ``<exp(-beta W)>`` and
+                ``Delta F = -log(<exp(-beta W)>)/beta``.
+            start: First dumped frame included.
+            stop: Exclusive final dumped frame.
+            stride: Positive dumped-frame stride. Accurate driven work normally
+                requires every MD step to be dumped; a larger stride performs a
+                correspondingly coarse quadrature.
+            integration: Force sampling rule for each CV increment. ``'right'``
+                matches the current constrained-MD dump staging.
+            force_sign: Optional convention conversion applied to ``Fc``.
+            require_common_protocol: Require all batch trajectories to follow
+                the same CV target sequence before taking a Jarzynski ensemble
+                average.
+            protocol_atol: Absolute tolerance for the common-protocol check.
+
+        Returns:
+            List of :class:`ConstraintWorkResult`, one for each trajectory
+            segment in file order. Work quantities are in eV when each
+            ``Fc[k]`` is in eV per unit of ``CV[k]``.
+
+        Raises:
+            ValueError: If fewer than two frames are selected, dimensions do
+                not match, temperature is invalid, or batch trajectories do
+                not share one protocol when required.
+        """
+        return [
+            self._calculate_segment(
+                segment,
+                cv_func=cv_func,
+                cv_values=cv_values,
+                cv_column=cv_column,
+                temperature=temperature,
+                start=start,
+                stop=stop,
+                stride=stride,
+                integration=integration,
+                force_sign=force_sign,
+                require_common_protocol=require_common_protocol,
+                protocol_atol=protocol_atol,
+            )
+            for segment in self.trajectory.segments
+        ]
 
 
 __all__ = ['ConstraintWorkCalculator', 'ConstraintWorkResult']

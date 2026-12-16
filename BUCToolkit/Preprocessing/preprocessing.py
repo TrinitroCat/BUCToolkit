@@ -28,12 +28,8 @@ from BUCToolkit.BatchStructures import Data, Batch
 from .load_files import OUTCAR2Feat, ExtXyz2Feat, POSCARs2Feat
 
 ase = check_module('ase')
-_pyg = check_module('torch_geometric.data')
 dgl = check_module('dgl')
-if _pyg is not None:
-    pygData = _pyg.Data
-else:
-    pygData = Data  # change to own subset of pyg data
+pygData = Data  # auto-selected PyG Data or the built-in fallback
 
 """ Constance """
 ALL_ELEMENT = {'H', 'He', 'Li', 'Be', 'B', 'C', 'N', 'O', 'F', 'Ne', 'Na', 'Mg', 'Al', 'Si', 'P', 'S', 'Cl', 'Ar',
