@@ -432,6 +432,39 @@ energy_min, coordinates_min = opt.run(
 the same base convergence and output options. Request `output_grad=True` for
 the final gradient.
 
+For simultaneous coordinate and cell optimization, subclass `CellOpt` with the
+wrapped optimizer:
+
+```python
+from BUCToolkit.BatchOptim import CellOpt, CG
+
+class CellCG(CellOpt):
+    _opt_cls = CG
+
+opt = CellCG(
+    'PR+',
+    Stress_threshold=0.1,
+    maxiter=200,
+    dump_quantities=('Energy', 'X', 'Force', 'Cell', 'Stress'),
+)
+energies, coordinates = opt.run(
+    func=energy,          # energy(X, cells, ...)
+    X=X,
+    cell_vectors=cells,
+    grad_func=gradient,   # gradient(X, cells, ...) -> (dE/dX, stress)
+    is_grad_func_contain_y=False,
+)
+```
+
+`fixed_cell_tensor` accepts a shared `(3, 3)` mask or one `(n_structure, 3, 3)`
+mask per structure. `opt.cell_vec_tensor` holds the final cell, and `Cell`/
+`Stress` may be selected in `dump_quantities` or `log_quantities`.
+
+The stress returned by `gradient` is `sigma = -(1/V) dE/deps` under
+`cells' = cells (I + eps)` and `X' = X (I + eps)` at fixed fractional coordinates
+(`V = det(cells)`, symmetric, positive under compression). Since atoms move
+affinely with the cell, include the Cartesian-coordinate response in `sigma`.
+
 ## Low-level Transition-state Search
 
 ```python

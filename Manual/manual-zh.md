@@ -316,6 +316,19 @@ PyTorch 自动梯度上下文。
 `output_grad`、`fixed_atom_tensor` 和 `batch_indices`。参见
 [low-level 优化](examples-zh.md#low-level-optimization)。
 
+`CellOpt` 可包装上述优化器并联合优化笛卡尔坐标与晶胞。使用时定义一个子类，
+将其 `_opt_cls` 设为被包装的优化器类（例如
+`class CellCG(CellOpt): _opt_cls = CG`）。其 `run` 接受
+`func(X, cells, ...)` 与 `grad_func(X, cells, ...) -> (Cartesian gradient,
+stress)`，并接受 `cell_vectors`、`fixed_atom_tensor`、`fixed_cell_tensor`
+（共享 `(3, 3)` 或逐结构 `(n_structure, 3, 3)`）和 `batch_indices`；
+`Cell` 与 `Stress` 可作为 `dump_quantities`/`log_quantities` 的名称。应力约定为
+`sigma = -(1/V) dE/deps`，其中 `cells' = cells (I + eps)`、`X' = X (I + eps)`
+（保持分数坐标不变，`V = det(cells)`，对称应力且压缩为正）；由于坐标随晶胞
+仿射变形，`sigma` 必须包含笛卡尔坐标的响应项，而不只是固定笛卡尔坐标下的
+显式晶胞导数。由于 lattice-fixed 的笛卡尔梯度存在歧义，autograd 回退路径会被
+拒绝。参见 [low-level 优化](examples-zh.md#low-level-optimization)。
+
 过渡态 low-level 类使用相同的函数协议。`Dimer` 另外接受 `Torque_thres`、
 `Curvature_thres`、`maxiter_trans`、`maxiter_rot`、`max_steplength` 和 `dx`。
 `CI_NEB` 接受 `N_images`、`spring_const`、`optimizer`、`optimizer_configs`、

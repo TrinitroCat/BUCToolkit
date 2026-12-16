@@ -360,6 +360,21 @@ The shared constructor options are `iter_scheme`, `E_threshold`,
 The common `run` call adds `output_grad`, `fixed_atom_tensor`, and
 `batch_indices`. See [low-level optimization](examples.md#low-level-optimization).
 
+`CellOpt` wraps one of these optimizers to optimize Cartesian coordinates and
+the cell jointly. Use a subclass with `_opt_cls` set to the wrapped optimizer
+class (for example `class CellCG(CellOpt): _opt_cls = CG`). Its `run` accepts
+`func(X, cells, ...)` and `grad_func(X, cells, ...) -> (Cartesian gradient,
+stress)`, together with `cell_vectors`, `fixed_atom_tensor`,
+`fixed_cell_tensor` (shared `(3, 3)` or per-structure `(n_structure, 3, 3)`),
+and `batch_indices`; `Cell` and `Stress` are valid `dump_quantities` and
+`log_quantities` names. The stress convention is `sigma = -(1/V) dE/deps` with
+`cells' = cells (I + eps)` and `X' = X (I + eps)` at fixed fractional coordinates
+(`V = det(cells)`, symmetric stress positive under compression); because
+coordinates deform affinely with the cell, `sigma` must include the Cartesian
+coordinate response, not only the explicit cell-vector derivative. The autograd
+fallback is rejected because a lattice-fixed Cartesian gradient is ambiguous.
+See [low-level optimization](examples.md#low-level-optimization).
+
 Transition-state low-level classes use the same function protocol. `Dimer`
 adds `Torque_thres`, `Curvature_thres`, `maxiter_trans`, `maxiter_rot`,
 `max_steplength`, and `dx`. `CI_NEB` takes `N_images`, `spring_const`,

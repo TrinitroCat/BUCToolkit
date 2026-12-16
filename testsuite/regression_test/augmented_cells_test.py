@@ -1,11 +1,13 @@
 """Regression tests for the augmented coordinate/cell optimiser wrapper."""
 
+import os
+import tempfile
 import unittest
 
 import torch as th
 
-from BUCToolkit.BatchOptim import CG
-from BUCToolkit.BatchOptim._utils._Augmented_cells import CellOpt
+from BUCToolkit.BatchOptim import CG, CellOpt
+from BUCToolkit.BatchStructures import read_dump_arrays
 
 
 class _CellOptTest(CellOpt):
@@ -293,6 +295,148 @@ class RepeatedRunTest(unittest.TestCase):
             wrapper.run(
                 self._func, X, cell_vectors=_triclinic_cell(1), grad_func=None,
                 is_grad_func_contain_y=False,
+            )
+
+
+class CellMaskTest(unittest.TestCase):
+    """2D and 3D fixed-cell masks are accepted and freeze the cell."""
+
+    @staticmethod
+    def _func(X, cells):
+        volume = th.linalg.det(cells)
+        return th.sum(X * X, dim=(-2, -1)) + 0.5 * (volume - 1.0) ** 2
+
+    @staticmethod
+    def _grad_func(X, cells):
+        volume = th.linalg.det(cells)
+        eye = th.eye(3, dtype=X.dtype, device=X.device).unsqueeze(0)
+        stress = -(volume - 1.0).reshape(-1, 1, 1) * eye
+        return 2.0 * X, stress
+
+    def _run_with_mask(self, mask):
+        wrapper = _make_wrapper(maxiter=1)
+        X = _atomic_coordinates()
+        cells = _triclinic_cell(1)
+        wrapper.run(
+            self._func,
+            X,
+            cell_vectors=cells,
+            grad_func=self._grad_func,
+            fixed_cell_tensor=mask,
+            is_grad_func_contain_y=False,
+        )
+        self.assertTrue(
+            th.allclose(wrapper.cell_vec_tensor, cells, atol=1e-5, rtol=1e-5)
+        )
+
+    def test_2d_fixed_cell_mask(self):
+        """A shared (3, 3) mask is broadcast over the batch."""
+        self._run_with_mask(th.zeros(3, 3))
+
+    def test_3d_fixed_cell_mask(self):
+        """A batched (1, 3, 3) mask is accepted directly."""
+        self._run_with_mask(th.zeros(1, 3, 3))
+
+
+class JointGradientTest(unittest.TestCase):
+    """The joint gradient must match autograd of the augmented energy."""
+
+    def _check(self, batch_indices=None):
+        wrapper = _make_wrapper()
+        if batch_indices is None:
+            X = _atomic_coordinates().to(th.float64)
+            cells = _triclinic_cell(1).to(th.float64)
+        else:
+            X = (
+                th.arange(15, dtype=th.float64).reshape(1, 5, 3) / 10.0
+            )
+            cells = _triclinic_cell(len(batch_indices)).to(th.float64)
+        wrapper.n_batch = len(batch_indices) if batch_indices is not None else X.shape[0]
+        joint_X, _, _ = wrapper.prepare_augment_cell(
+            cells, X, th.ones_like(X), th.ones_like(cells), batch_indices,
+        )
+        tail = wrapper._full_batch_tail()
+
+        def energy(X_, cells_):
+            if batch_indices is None:
+                atom_energy = th.sum(X_ * X_, dim=(-2, -1))
+            else:
+                parts = th.split(X_[0], batch_indices, dim=0)
+                atom_energy = th.stack([th.sum(part * part) for part in parts])
+            volume = th.linalg.det(cells_)
+            return atom_energy + 0.5 * (volume - 1.0) ** 2
+
+        def gradient(X_, cells_):
+            volume = th.linalg.det(cells_)
+            eye = th.eye(3, dtype=X_.dtype, device=X_.device).unsqueeze(0)
+            if batch_indices is None:
+                atom_outer = th.einsum('bni,bnj->bij', X_, X_)
+            else:
+                parts = th.split(X_[0], batch_indices, dim=0)
+                atom_outer = th.stack([part.mT @ part for part in parts])
+            stress = (
+                -2.0 * atom_outer / volume.reshape(-1, 1, 1)
+                - (volume - 1.0).reshape(-1, 1, 1) * eye
+            )
+            return 2.0 * X_, stress
+
+        aug_func = wrapper.make_aug_cell_func(energy)
+        aug_grad = wrapper.make_aug_cell_grad_func(gradient)
+        Z = joint_X.detach().clone().requires_grad_(True)
+        energies = aug_func(Z, tail)
+        auto_grad = th.autograd.grad(energies.sum(), Z)[0]
+        joint_grad = aug_grad(Z.detach().clone(), tail)
+        th.testing.assert_close(joint_grad, auto_grad, rtol=1e-8, atol=1e-8)
+
+    def test_regular_batch_joint_gradient(self):
+        """The regular-batch joint gradient matches autograd of the energy."""
+        self._check()
+
+    def test_irregular_batch_joint_gradient(self):
+        """The irregular-batch joint gradient matches autograd of the energy."""
+        self._check([2, 3])
+
+
+class DumpOutputTest(unittest.TestCase):
+    """Cell and Stress are written to the actual binary dump."""
+
+    def test_dump_contains_cell_and_stress(self):
+        """The dump reader exposes the recovered Cell and Stress columns."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'cell_opt.bin')
+            wrapper = _make_wrapper(
+                output_file=path,
+                maxiter=1,
+                dump_quantities=('Energy', 'X', 'Force', 'Cell', 'Stress'),
+            )
+            X = _atomic_coordinates()
+            cells = _triclinic_cell(1)
+
+            def func(X_, cells_):
+                return th.sum(X_ * X_, dim=(-2, -1))
+
+            def grad_func(X_, cells_):
+                return 2.0 * X_, th.zeros_like(cells_)
+
+            wrapper.run(
+                func,
+                X,
+                cell_vectors=cells,
+                grad_func=grad_func,
+                is_grad_func_contain_y=False,
+            )
+            raw = read_dump_arrays(path)
+            self.assertIn('Cell', raw)
+            self.assertIn('Stress', raw)
+            cell_dump = th.as_tensor(raw['Cell'][-1].copy())
+            stress_dump = th.as_tensor(raw['Stress'][-1].copy())
+            self.assertEqual(tuple(cell_dump.shape), (1, 3, 3))
+            self.assertEqual(tuple(stress_dump.shape), (1, 3, 3))
+            self.assertTrue(
+                th.allclose(cell_dump, cells, atol=1e-5, rtol=1e-5)
+            )
+            self.assertTrue(
+                th.allclose(stress_dump, th.zeros_like(cells), atol=1e-6, rtol=1e-6)
             )
 
 

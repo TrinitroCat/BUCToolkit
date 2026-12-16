@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Added `CellOpt` (`BUCToolkit.BatchOptim.CellOpt`) for joint coordinate and
+  cell optimization around existing `_BaseOpt` optimizers. It exposes `Cell`
+  and `Stress` as dump/log quantities, accepts shared or per-structure
+  fixed-cell masks, and rejects the ambiguous autograd fallback. The stress
+  convention `sigma = -(1/V) dE/deps` at fixed fractional coordinates is now
+  documented explicitly. Public export, documentation, finite-difference
+  gradient, binary dump, and mask regressions were added. Also fixed the
+  irregular-batch line-search scatter index used by held-sample optimizers.
+
 ## 1.1.0 (2026-12-16)
 
 - Completed `DUMP_QUANTITIES`/`LOG_QUANTITIES` input and API wiring for every

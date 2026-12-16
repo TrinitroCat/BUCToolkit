@@ -421,6 +421,38 @@ energy_min, coordinates_min = opt.run(
 `CG` 还可选择 `iter_scheme` 和线搜索参数；`QN` 使用相同的基础收敛和
 输出参数。设置 `output_grad=True` 可返回末步梯度。
 
+若需同时优化坐标与晶胞，可通过子类指定 `CellOpt` 包装的优化器：
+
+```python
+from BUCToolkit.BatchOptim import CellOpt, CG
+
+class CellCG(CellOpt):
+    _opt_cls = CG
+
+opt = CellCG(
+    'PR+',
+    Stress_threshold=0.1,
+    maxiter=200,
+    dump_quantities=('Energy', 'X', 'Force', 'Cell', 'Stress'),
+)
+energies, coordinates = opt.run(
+    func=energy,          # energy(X, cells, ...)
+    X=X,
+    cell_vectors=cells,
+    grad_func=gradient,   # gradient(X, cells, ...) -> (dE/dX, stress)
+    is_grad_func_contain_y=False,
+)
+```
+
+`fixed_cell_tensor` 接受共享的 `(3, 3)` mask 或逐结构的
+`(n_structure, 3, 3)` mask。`opt.cell_vec_tensor` 保存最终晶胞，`Cell`/
+`Stress` 可作为 `dump_quantities` 或 `log_quantities` 的名称。
+
+`gradient` 返回的应力约定为 `sigma = -(1/V) dE/deps`：在保持分数坐标不变的
+`cells' = cells (I + eps)`、`X' = X (I + eps)` 下定义，`V = det(cells)`，
+应力对称且压缩为正。由于原子坐标会随晶胞仿射移动，`sigma` 需要包含笛卡尔
+坐标的响应项。
+
 ### Low-level Transition-state Search
 
 ```python

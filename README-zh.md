@@ -320,6 +320,9 @@ runner.run(
 )
 ```
 
+若需同时优化坐标与晶胞，可使用 `bt.BatchOptim.CellOpt` 包装已有优化器；
+参见手册和 [low-level 优化示例](Manual/examples-zh.md#low-level-optimization)。
+
 ### 作为可执行程序使用
 
 BUCToolkit 也可以直接作为普通可执行程序使用。通过在输入文件中设置一些额外参数（见[输入文件模板](#输入文件模板)），指定数据路径、数据类型、模型文件和任务类型，用户可以在终端中直接启动任务：

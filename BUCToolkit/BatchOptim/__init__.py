@@ -8,12 +8,14 @@ from .minimize.QN import QN
 from .minimize.FIRE import FIRE
 from .TS import Dimer, KrylovNewton, KrylovDynamics
 from .frequency import Frequency, vibrational_thermo, extract_freq
+from ._utils._Augmented_cells import CellOpt
 from BUCToolkit.BatchGenerate.coords_interp import linear_interpolation
 
 __all__ = [
     'CG',
     'QN',
     'FIRE',
+    'CellOpt',
     'Dimer',
     'KrylovNewton',
     'KrylovDynamics',

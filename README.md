@@ -330,6 +330,10 @@ runner.run(
 )
 ```
 
+For simultaneous coordinate and cell relaxation, `bt.BatchOptim.CellOpt` wraps
+an existing optimizer; see the manual and
+[low-level optimization examples](Manual/examples.md#low-level-optimization).
+
 ### Using as an Executable Program
 BUCToolkit can also be directly applied as a normal executable program. 
 By setting some additional args in the input file (see [Input File Template](#input-file-template))

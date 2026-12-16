@@ -1,6 +1,20 @@
-"""
+"""Augmented coordinate/cell optimization wrapper.
 
+Stress convention
+-----------------
+Cell matrices use row-vector lattice vectors, and ``V = det(cells)``. For a
+symmetric infinitesimal strain ``eps`` applied at fixed fractional coordinates
+as ``cells' = cells (I + eps)`` and ``X' = X (I + eps)``, the stress accepted by
+``grad_func`` and reported as the ``Stress`` dump/log quantity is::
 
+    sigma = -(1 / V) * dE / deps
+
+The returned stress is a symmetric tensor with shape
+``(n_structure, 3, 3)``. Positive values correspond to compression. Because the
+strain is applied at fixed fractional coordinates, ``sigma`` must include both
+the explicit cell-vector derivative and the affine Cartesian-coordinate
+response of the atoms; it is not the cell derivative taken at fixed Cartesian
+coordinates.
 """
 
 from typing import Any, Callable, List, Dict, Sequence, Tuple, Literal
@@ -29,6 +43,9 @@ class CellOpt:
     Note:
         `Cell` and `Stress` may be requested in `dump_quantities` / `log_quantities`.
         They are provided by this wrapper and always follow the native quantities.
+        The stress convention is documented in the module docstring:
+        ``sigma = -(1 / V) * dE / deps`` with ``cells' = cells (I + eps)`` and
+        ``X' = X (I + eps)`` at fixed fractional coordinates.
     """
     _opt_cls = _BaseOpt
 
@@ -271,7 +288,12 @@ class CellOpt:
             batch_scatter: th.Tensor | None,
     ):
         """
-        Transform the atomic forces and cell stresses to the grad of joint variables (coo, cell)
+        Transform the atomic forces and cell stresses to the grad of joint variables (coo, cell).
+
+        The input ``stress`` follows the module-level convention
+        ``sigma = -(1 / V) dE/deps`` with ``cells' = cells (I + eps)`` and
+        ``X' = X (I + eps)`` at fixed fractional coordinates.
+
         Returns:
             grad_cell_vec, the lower triangular gradient with respect to the cell variables,
             and grad_frac_coo, the gradient with respect to the fractional coordinates.
@@ -688,7 +710,10 @@ class CellOpt:
             joint_grad: the gradient with respect to the joint variables.
 
         Returns:
-            The cell vectors and the stress, with `stress = -(1/V) dE/d(eps)`.
+            The cell vectors and the stress. The stress follows the module-level
+            convention ``sigma = -(1 / V) dE/deps`` with
+            ``cells' = cells (I + eps)`` and ``X' = X (I + eps)`` at fixed
+            fractional coordinates; it is symmetric and positive for compression.
         """
         _device = joint_X.device
         cell_indx = self.cell_indx.to(_device)
@@ -789,29 +814,31 @@ class CellOpt:
     def make_aug_cell_func(
             self,
             func: Callable,
-    ):
-        """
+    ) -> Callable:
+        """Wrap an energy function of Cartesian coordinates and cell vectors.
 
         Args:
-            func: the original func
+            func: Callable with signature ``func(X, cells, *args, **kwargs)``
+                returning per-structure energies.
 
         Returns:
-
+            Callable accepting the joint variables ``Z`` and the trailing
+            batch state as the last positional argument.
         """
         def _cell_func(
                 Z: th.Tensor,
                 *args,
                 **kwargs,
         ):
-            """
+            """Evaluate the original objective at the decoded physical state.
 
             Args:
-                Z: the joint variables
-                *args:
-                **kwargs:
+                Z: Joint coordinate/cell variables.
+                *args: Objective arguments followed by the batch state.
+                **kwargs: Objective keyword arguments.
 
             Returns:
-
+                The per-structure energies returned by ``func``.
             """
             body, batch_tail = args[:-1], args[-1]
             std_cells, cell_vec, X, Q, coo_batch_scatter, cell_indx, coo_indx = (
@@ -833,21 +860,31 @@ class CellOpt:
     def make_aug_cell_grad_func(
             self,
             grad_func: Callable,
-    ):
+    ) -> Callable:
+        """Wrap a Cartesian-gradient/stress function into the joint gradient.
+
+        Args:
+            grad_func: Callable with signature ``grad_func(X, cells, *args,
+                **kwargs)`` returning ``(Cartesian gradient, stress)``.
+
+        Returns:
+            Callable accepting the joint variables ``Z`` and the trailing
+            batch state as the last positional argument.
+        """
         def _cell_grad_func(
                 Z: th.Tensor,
                 *args,
                 **kwargs,
         ):
-            """
+            """Convert the original gradient and stress to the joint layout.
 
             Args:
-                Z: the joint variables
-                *args:
-                **kwargs:
+                Z: Joint coordinate/cell variables.
+                *args: Gradient arguments followed by the batch state.
+                **kwargs: Gradient keyword arguments.
 
             Returns:
-
+                The gradient with respect to the joint variables ``Z``.
             """
             body, batch_tail = args[:-1], args[-1]
             if Z is self.__cache_Z:
@@ -932,15 +969,26 @@ class CellOpt:
             optimised cell vectors are available from `self.cell_vec_tensor` or from the
             `Cell` column of the dump.
 
+        Note:
+            Stress convention: with ``V = det(cells)``, a symmetric infinitesimal
+            strain ``eps`` at fixed fractional coordinates transforms
+            ``cells' = cells (I + eps)`` and ``X' = X (I + eps)``. The stress returned
+            by ``grad_func`` and reported as the ``Stress`` dump/log quantity is
+            ``sigma = -(1 / V) dE/deps`` (symmetric, positive for compression). It is
+            the total strain derivative at fixed fractional coordinates, so it must
+            include the affine Cartesian-coordinate response of the atoms, not only
+            the cell-vector derivative at fixed Cartesian coordinates.
+
         Args:
             func: the main function of instantiated torch.nn.Module class.
             X: Tensor[n_batch, n_atom, 3], the atom coordinates that input to func.
             cell_vectors: Tensor[n_batch, 3, 3], the cell vectors of each sample. One can also use `set_system_info` to set it.
                 Here passing tensor values will overwrite the value set by the `set_system_info`.
             grad_func: user-defined function that returns the func's Cartesian gradient
-                and the cell stress at X. It must be given explicitly; the autograd
-                fallback is rejected because it cannot distinguish a lattice-fixed
-                Cartesian gradient from the total derivative of the joint variables.
+                and the cell stress at X. The stress convention is given in the Note
+                below. It must be given explicitly; the autograd fallback is rejected
+                because it cannot distinguish a lattice-fixed Cartesian gradient from
+                the total derivative of the joint variables.
             func_args: optional, other input of func.
             func_kwargs: optional, other input of func.
             grad_func_args: optional, other input of grad_func.
@@ -1011,7 +1059,7 @@ class CellOpt:
         if fixed_cell_tensor is None:
             fixed_cell_tensor = th.ones_like(self.cell_vec_tensor)
         if fixed_cell_tensor.ndim == 2:
-            fixed_cell_tensor = fixed_cell_tensor.unsqueeze(-1)
+            fixed_cell_tensor = fixed_cell_tensor.unsqueeze(0)
         elif fixed_cell_tensor.ndim != 3:
             raise ValueError(f"`cell_mask` should be 2 or 3 dimensional but got {fixed_cell_tensor.ndim}")
         try:
