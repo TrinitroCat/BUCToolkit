@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 (2026-12-16)
 
 - Completed `DUMP_QUANTITIES`/`LOG_QUANTITIES` input and API wiring for every
   BaseMotion-backed task: `RELAXATION`, `NEB`, `MD`/`CMD`, and `MC` now accept
