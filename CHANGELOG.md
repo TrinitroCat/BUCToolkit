@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- Completed `DUMP_QUANTITIES`/`LOG_QUANTITIES` input and API wiring for every
+  BaseMotion-backed task: `RELAXATION`, `NEB`, `MD`/`CMD`, and `MC` now accept
+  the same selections as `TRANSITION_STATE`. All fields accept `null`/omission
+  to use engine defaults (including MD/CMD constraint and Fixman fields), while
+  `NEB` top-level values override matching `OPTIMIZER_CONFIGS` keys. Updated
+  input stubs, templates, README, manuals, and regression coverage.
+- `StructureOptimization` now selects `RELAXATION` or `TRANSITION_STATE` from
+  the requested `mode` instead of dropping one section at construction, so
+  `run(mode=...)`, `relax()`, and `ts()` dispatch independently. Unsupported or
+  missing `ALGO` values now raise explicit field errors, and case-insensitive
+  `ALGO` names are accepted.
+- CLI TS direction data from `DISPDATA_PATH` or `FSDATA_PATH` is attached to
+  the data attribute named by `TRANSITION_STATE.X_DIFF_ATTR` without treating
+  `X_DIFF_ATTR` as an enable switch; when no direction source is provided the
+  data is left untouched and the API uses its random-direction fallback.
+- Updated the TS input templates with all supported `ALGO` choices and
+  KRYLOV/KRYDYN parameters, and documented CLI TS direction sources and
+  `X_DIFF_ATTR` attachment in the manual and examples. Added CLI/API
+  regression coverage for all TS solvers and mode dispatch.
 - Reworked Blue-Moon free-energy postprocessing: the mean force on the CV
   nodes is fitted with a weighted L2 Legendre expansion using all sample nodes
   and the existing `integral_weights` quadrature weights, then integrated

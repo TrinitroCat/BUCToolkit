@@ -42,6 +42,10 @@ class ClimbingImageNudgedElasticBand(_BaseAPI):
         F_THRESHOLD: float = 0.05, the force threshold of convergence.
         MAXITER: int = 100, the maximum number of optimization iterations.
         REQUIRE_GRAD: bool = False, bool, if True, autograd will be turned on for func(X, *func_args, **func_kwargs).
+        DUMP_QUANTITIES: tuple/list of str or null, quantities written to the optimizer dump.
+            Allowed: Energy, X, Force, E_diff, F_eps, X_grad. If omitted or null, defaults to ('Energy', 'X', 'Force').
+        LOG_QUANTITIES: tuple/list of str or null, quantities printed by the logger.
+            Allowed names are the same. If omitted or null, defaults to ('Energy', 'E_diff', 'F_eps', 'X', 'X_grad').
 
     References:
         [1] G. Henkelman and H. Jónsson, J. Chem. Phys. 2000, 113, 9901-9904.
@@ -75,6 +79,10 @@ class ClimbingImageNudgedElasticBand(_BaseAPI):
         # check modes
         self.N_IMAGES = self.NEB['N_IMAGES']
         optimizer_configs = dict(self.NEB.get('OPTIMIZER_CONFIGS') or {})
+        if self.NEB.get('DUMP_QUANTITIES') is not None:
+            optimizer_configs['dump_quantities'] = self.NEB['DUMP_QUANTITIES']
+        if self.NEB.get('LOG_QUANTITIES') is not None:
+            optimizer_configs['log_quantities'] = self.NEB['LOG_QUANTITIES']
         if self.SAVE_PREDICTIONS:
             optimizer_configs['output_file'] = self.PREDICTIONS_SAVE_FILE
         self.NEB_config = {

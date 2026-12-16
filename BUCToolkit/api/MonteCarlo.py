@@ -42,6 +42,11 @@ class MonteCarlo(_BaseAPI):
         TEMPERATURE_SCHEME_PARAM: float, to control the temperature scheme. See args `TEMPERATURE_SCHEME`.
         TEMPERATURE_UPDATE_FREQ: update temperature per `TEMPERATURE_UPDATE_FREQ` step.
         OUTPUT_COORDS_PER_STEP: int, to control the frequency of outputting atom coordinates. If verbose = 3, atom velocities would also be outputted. Default: 1
+        DUMP_QUANTITIES: tuple/list of str or null, quantities written to the binary trajectory.
+            Allowed: Energy, X, delta_E, is_accept, temperature. If omitted or null, defaults to ('Energy', 'X').
+        LOG_QUANTITIES: tuple/list of str or null, quantities printed by the logger.
+            Allowed: Energy, X, delta_E, is_accept, temperature.
+            If omitted or null, defaults to ('Energy', 'delta_E', 'is_accept', 'temperature', 'X').
 
     """
 
@@ -77,6 +82,10 @@ class MonteCarlo(_BaseAPI):
         }
         if self.SAVE_PREDICTIONS:
             self.MC_config['output_file'] = self.PREDICTIONS_SAVE_FILE
+        if self.MC.get('DUMP_QUANTITIES') is not None:
+            self.MC_config['dump_quantities'] = self.MC['DUMP_QUANTITIES']
+        if self.MC.get('LOG_QUANTITIES') is not None:
+            self.MC_config['log_quantities'] = self.MC['LOG_QUANTITIES']
         if self.MC['TYPE'].upper() == 'METROPOLIS':
             self.MC_config.update(
                 {

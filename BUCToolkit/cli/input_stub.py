@@ -95,6 +95,8 @@ CONFIG_STUB = {
         "LINESEARCH_THRES": (0.02, float, "threshold for exact line search"),
         "LINESEARCH_FACTOR": (0.5, float, "shrinkage factor for backtracking"),
         "REQUIRE_GRAD": (False, bool, "whether to toggle on auto-gradient during calculation"),
+        "DUMP_QUANTITIES": (None, list, "quantities written to the optimizer dump; null uses engine defaults (Energy, X, Force)"),
+        "LOG_QUANTITIES": (None, list, "quantities printed by the logger; null uses engine defaults (Energy, E_diff, F_eps, X, X_grad)"),
     },
 
     # Transition state
@@ -106,8 +108,8 @@ CONFIG_STUB = {
         "F_THRES": (5e-2, float, "force threshold for convergence"),
         "MAXITER_TRANS": (300, int, "maximum number of translation steps"),
         "DX": (1e-2, float, "finite difference length for Hessian-vector product"),
-        "DUMP_QUANTITIES": (["Energy", "X", "Force"], list, "quantities written to the optimizer dump"),
-        "LOG_QUANTITIES": (["Energy", "E_diff", "F_eps", "X", "X_grad"], list, "quantities printed by the logger"),
+        "DUMP_QUANTITIES": (None, list, "quantities written to the optimizer dump; null uses engine defaults (Energy, X, Force)"),
+        "LOG_QUANTITIES": (None, list, "quantities printed by the logger; null uses engine defaults (Energy, E_diff, F_eps, X, X_grad)"),
         "REQUIRE_GRAD": (False, bool, "whether to toggle on auto-gradient during calculation"),
         "CURVATURE_THRES": (-0.1, float, "DIMER only: curvature threshold for rotation convergence"),
         "MAXITER_ROT": (10, int, "DIMER only: maximum number of rotation steps"),
@@ -139,6 +141,8 @@ CONFIG_STUB = {
         "F_THRESHOLD": (0.05, float, "force threshold for convergence"),
         "MAXITER": (20, int, "maximum number of iterations"),
         "REQUIRE_GRAD": (False, bool, "whether to toggle on auto-gradient during calculation"),
+        "DUMP_QUANTITIES": (None, list, "quantities written to the optimizer dump; null uses engine defaults (Energy, X, Force)"),
+        "LOG_QUANTITIES": (None, list, "quantities printed by the logger; null uses engine defaults (Energy, E_diff, F_eps, X, X_grad)"),
     },
 
     # Molecular dynamics
@@ -153,6 +157,8 @@ CONFIG_STUB = {
         "MAX_STEP": (100, int, "total number of MD steps. Total time = TIME_STEP * MAX_STEP"),
         "T_INIT": (298.15, float, "initial temperature. Unit: K. For NVE, used to generate random initial velocities"),
         "OUTPUT_COORDS_PER_STEP": (1, int, "frequency of outputting atom coordinates. If verbose=3, velocities also output"),
+        "DUMP_QUANTITIES": (None, list, "quantities written to the trajectory; null uses task defaults (MD: Energy,X,V,Force; CMD adds Fc and enabled Fixman fields). Allowed: Energy, Ek, temperature, X, V, Force, and CMD Fc/G/w"),
+        "LOG_QUANTITIES": (None, list, "quantities printed by the logger; null uses task defaults. Allowed names match DUMP_QUANTITIES"),
 
         "CONSTR_MD_SCHEME": ("BLUE_MOON", str, "constrained MD scheme. Options: BLUE_MOON, SLOW_GROWTH"),
         "N_IMAGES": (3, int, "Image count consumed by the image-set generator; SLOW_GROWTH parallel copies. Ignored for IMAGES_DATA_PATH_LIST"),
@@ -177,6 +183,8 @@ CONFIG_STUB = {
         "T_SCHEME_PARAM": (0.0, float, "parameter passed to the temperature scheme"),
         "OUTPUT_COORDS_PER_STEP": (1, int, "frequency of writing coordinates"),
         "MOVE_TO_CENTER_FREQ": (20, int, "frequency of moving structures to their center"),
+        "DUMP_QUANTITIES": (None, list, "quantities written to the MC trajectory; null uses engine defaults (Energy, X). Allowed: Energy, X, delta_E, is_accept, temperature"),
+        "LOG_QUANTITIES": (None, list, "quantities printed by the logger; null uses engine defaults (Energy, delta_E, is_accept, temperature, X)"),
     },
 
     # Model configs

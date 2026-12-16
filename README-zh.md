@@ -540,6 +540,8 @@ RELAXATION:
   LINESEARCH_THRES: !!float 0.02  # 仅当 LINESEARCH = 'exact' 时有效，精确线搜索阈值
   LINESEARCH_FACTOR: !!float 0.5  # "Backtrack" 时的收缩因子
   REQUIRE_GRAD: !!bool False  # 是否在计算过程中启用自动梯度
+  DUMP_QUANTITIES: null  # null 使用引擎默认值 (Energy, X, Force)
+  LOG_QUANTITIES: null   # null 使用引擎默认值 (Energy, E_diff, F_eps, X, X_grad)
 
 # 过渡态搜索
 TRANSITION_STATE:
@@ -551,16 +553,8 @@ TRANSITION_STATE:
   F_THRES: !!float 5.e-2    # 最大力阈值
   MAXITER_TRANS: !!int 300  # 平移步最大迭代次数
   DX: !!float 1.e-2         # 有限差分计算 Hessian‑向量积的步长
-  DUMP_QUANTITIES:  # 写入优化器 dump 的量
-    - !!str Energy
-    - !!str X
-    - !!str Force
-  LOG_QUANTITIES:   # 由 logger 打印的量
-    - !!str Energy
-    - !!str E_diff
-    - !!str F_eps
-    - !!str X
-    - !!str X_grad
+  DUMP_QUANTITIES: null  # null 使用引擎默认值 (Energy, X, Force)
+  LOG_QUANTITIES: null   # null 使用引擎默认值 (Energy, E_diff, F_eps, X, X_grad)
   REQUIRE_GRAD: !!bool False  # 是否在计算过程中启用自动梯度
   # 仅 DIMER
   CURVATURE_THRES: !!float -0.1  # 旋转收敛的曲率阈值
@@ -593,6 +587,8 @@ NEB:
   F_THRESHOLD: !!float 0.05   # 同上
   MAXITER: !!int 20           # 同上
   REQUIRE_GRAD: !!bool False  # 同上
+  DUMP_QUANTITIES: null  # null 使用引擎默认值 (Energy, X, Force)
+  LOG_QUANTITIES: null   # null 使用引擎默认值 (Energy, E_diff, F_eps, X, X_grad)
 
 # 分子动力学
 MD:
@@ -605,6 +601,8 @@ MD:
   MAX_STEP: !!int 100  # 总时间（fs）= TIME_STEP * MAX_STEP
   T_INIT: !!float 298.15  # 初始温度（K）。对于 NVE 系综，仅用于按玻尔兹曼分布生成随机初始速度
   OUTPUT_COORDS_PER_STEP: !!int 1  # 控制输出原子坐标的频率。若 verbose=3，还会输出原子速度
+  DUMP_QUANTITIES: null     # 写入轨迹的量；null 使用引擎默认值（MD: Energy, X, V, Force；CMD 另含 Fc 及启用的 Fixman G/w）
+  LOG_QUANTITIES: null      # 由 logger 打印的量；null 使用引擎默认值
   MOVE_TO_CENTER_FREQ: !!int 20   # 每多少步将原子平移到质心并将整体速度置零
   # 以下设置仅对 Constrained MD 生效  <<<
   CONSTR_MD_SCHEME: !!str BLUE_MOON  # 仅 CMD：BLUE_MOON 或 SLOW_GROWTH. 对SLOW_GROWTH, 若不设置约束值函数, 则为普通约束MD.
@@ -630,6 +628,8 @@ MC:
   T_SCHEME_PARAM: !!float 0.  # 温度更新控制参数，详见 `BatchMC.MetropolisMC.MMC`
   OUTPUT_COORDS_PER_STEP: !!int 1  # 同 MD 中说明
   MOVE_TO_CENTER_FREQ: !!int 20    # 同 MD 中说明
+  DUMP_QUANTITIES: null  # null 使用引擎默认值 (Energy, X)
+  LOG_QUANTITIES: null   # null 使用引擎默认值 (Energy, delta_E, is_accept, temperature, X)
 
 # 模型配置
 MODEL_TYPE: !!str pyg  # pyg、pyg_multi、mace、vasp 或 custom

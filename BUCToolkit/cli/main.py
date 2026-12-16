@@ -480,44 +480,47 @@ def parse_center_input_file(
         run_data = make_slow_growth_images(is_data_list, n_images=n_images)
         dataset_args = (run_data,)
 
-    elif task_type == 'TS':  # Need a dimer initial guess
-        # handle the final state configuration data
-        disp_data_path = config.get('DISPDATA_PATH', None)
-        displace_flag = config.get('TRANSITION_STATE', None)
-        if displace_flag is None:
+    elif task_type == 'TS':
+        # The direction source is DISPDATA_PATH, else the IS/FS midpoint from
+        # FSDATA_PATH. Both are attached to the attribute named by X_DIFF_ATTR.
+        transition_state = config.get('TRANSITION_STATE', None)
+        if transition_state is None:
             raise ValueError(
                 f"Transition state search is required but input arguments not provided. "
                 f"Please set `TRANSITION_STATE` section in the config file. "
             )
-        else:
-            displace_flag = displace_flag.get('X_DIFF_ATTR', None)
+        x_diff_attr = transition_state.get('X_DIFF_ATTR', 'x_dimer')
+        if x_diff_attr is None:
+            x_diff_attr = 'x_dimer'
+        if not isinstance(x_diff_attr, str):
+            raise TypeError(
+                f"`TRANSITION_STATE.X_DIFF_ATTR` must be a string, but got {type(x_diff_attr)}."
+            )
+        if len(x_diff_attr.strip()) == 0:
+            raise ValueError("`TRANSITION_STATE.X_DIFF_ATTR` must be a non-empty string.")
+        disp_data_path = config.get('DISPDATA_PATH', None)
 
         converter = bt.preprocessing.CreateLoadableData(verbose=1)
         is_data_list = converter.to_pyg_loader(data, labels=None)['data']
 
-        if displace_flag is not None:  # IF DISPDATA_PATH is given, canonically use data read from DISPDATA_PATH
-            if disp_data_path is not None:
-                disp_data = load_data(data_type, disp_data_path, disp_data_reader_kwargs)
-                _validate_paired_structures(source_data, disp_data, 'DISPDATA_PATH')
-                disp_data = disp_data[selected_indices]
+        if disp_data_path is not None:
+            disp_data = load_data(data_type, disp_data_path, disp_data_reader_kwargs)
+            _validate_paired_structures(source_data, disp_data, 'DISPDATA_PATH')
+            disp_data = disp_data[selected_indices]
+            for i, dat in enumerate(is_data_list):
+                disp_tensor = th.as_tensor(disp_data.Coords[i])
+                setattr(dat, x_diff_attr, disp_tensor)
+        else:
+            fs_data_path = config.get('FSDATA_PATH', None)
+            if fs_data_path is not None:
+                fs_data = load_data(data_type, fs_data_path, fs_data_reader_kwargs)
+                _validate_paired_structures(source_data, fs_data, 'FSDATA_PATH')
+                fs_data = fs_data[selected_indices]
+                # convert to displacement by interpolation
                 for i, dat in enumerate(is_data_list):
-                    disp_tensor = th.as_tensor(disp_data.Coords[i])
-                    setattr(dat, str(displace_flag), disp_tensor)
-            else:
-                fs_data_path = config.get('FSDATA_PATH', None)  # ELIF FSDATA_PATH, use interpolated middle point of is/fs conf.
-                if fs_data_path is not None:
-                    fs_data = load_data(data_type, fs_data_path, fs_data_reader_kwargs)
-                    _validate_paired_structures(source_data, fs_data, 'FSDATA_PATH')
-                    fs_data = fs_data[selected_indices]
-                    # convert to displacement by interpolation
-                    for i, dat in enumerate(is_data_list):
-                        disp_coo, diff = direction_for_finite_diff(dat.pos, fs_data.Coords[i], dat.fixed)
-                        setattr(dat, 'pos', disp_coo)
-                        setattr(dat, str(displace_flag), diff)
-                else:
-                    warnings.warn(f"`X_DIFF_ATTR` is set but no displacement is provided. `X_DIFF_ATTR` will be ignored.")
-                    for i, dat in enumerate(is_data_list):
-                        setattr(dat, str(displace_flag), None)
+                    disp_coo, diff = direction_for_finite_diff(dat.pos, fs_data.Coords[i], dat.fixed)
+                    setattr(dat, 'pos', disp_coo)
+                    setattr(dat, x_diff_attr, diff)
         run_data = {'data': is_data_list, 'labels': None}
         dataset_args = (run_data,)
 

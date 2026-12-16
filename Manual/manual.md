@@ -108,6 +108,7 @@ file are resolved relative to that file.
 | `LINESEARCH_THRES` | float | `0.02` | Exact-line-search threshold. |
 | `LINESEARCH_FACTOR` | float | `0.5` | Backtracking shrink factor. |
 | `REQUIRE_GRAD` | boolean | `false` | Enable autograd for the energy function. |
+| `DUMP_QUANTITIES`, `LOG_QUANTITIES` | list of str or `null` | `null` | Optimizer-dump and logger selections; null/omitted uses engine defaults (`Energy,X,Force` / `Energy,E_diff,F_eps,X,X_grad`). Allowed: `Energy`, `X`, `Force`, `E_diff`, `F_eps`, `X_grad`. |
 
 ### `TRANSITION_STATE`
 
@@ -140,7 +141,9 @@ registers an explicit direction that takes precedence over this attribute.
 `KRYLOV` fixes `steplength_sheme` to `trust_region`; the other schemes in the
 low-level class remain experimental and are not exposed through the API.
 For CLI TS inputs, `DISPDATA_PATH` is read with `DISP_DATA_READER_KWARGS`;
-when it is absent, `FSDATA_PATH` is read with `FSDATA_READER_KWARGS`. See
+when it is absent, `FSDATA_PATH` is read with `FSDATA_READER_KWARGS`. The
+direction read from either source is attached to the data attribute named by
+`X_DIFF_ATTR`; when neither source is given, a random direction is used. See
 [transition-state search](examples.md#transition-state-search).
 
 ### `VIBRATION`
@@ -165,6 +168,7 @@ when it is absent, `FSDATA_PATH` is read with `FSDATA_READER_KWARGS`. See
 | `E_THRESHOLD`, `F_THRESHOLD` | float | `1e-3`, `0.05` | Energy and force thresholds. |
 | `MAXITER` | positive integer | `20` | Maximum NEB iterations. |
 | `REQUIRE_GRAD` | boolean | `false` | Enable autograd. |
+| `DUMP_QUANTITIES`, `LOG_QUANTITIES` | list of str or `null` | `null` | Optimizer-dump and logger selections; null/omitted uses engine defaults, and top-level values override `OPTIMIZER_CONFIGS`. Allowed: `Energy`, `X`, `Force`, `E_diff`, `F_eps`, `X_grad`. |
 
 ### `MD` and constrained MD
 
@@ -177,6 +181,7 @@ when it is absent, `FSDATA_PATH` is read with `FSDATA_READER_KWARGS`. See
 | `MAX_STEP`               | positive integer                        | implementation default | Integration steps.                                                                                                                                                                                                     |
 | `T_INIT`                 | positive float, K                       | `298.15`               | Initial/target temperature.                                                                                                                                                                                            |
 | `OUTPUT_COORDS_PER_STEP` | positive integer                        | `1`                    | Coordinate dump interval.                                                                                                                                                                                              |
+| `DUMP_QUANTITIES`, `LOG_QUANTITIES` | list of str or `null`         | `null`                 | Trajectory columns and logger fields; `null` uses the engine defaults. MD defaults are `Energy,X,V,Force` and `Energy,Ek,temperature,X,V`; CMD defaults also include `Fc` and enabled Fixman `G`,`w`. Allowed names follow the selected engine. |
 | `MOVE_TO_CENTER_FREQ`    | integer                                 | `-1` low-level         | Centering interval; non-positive disables it.                                                                                                                                                                          |
 | `CONSTRAINTS_FILE`       | path                                    | absent                 | Python file containing constraints.                                                                                                                                                                                    |
 | `CONSTRAINTS_FUNC`       | function name                           | absent                 | Constraint function in that file.                                                                                                                                                                                      |
@@ -213,6 +218,7 @@ images for CMD and ignores `N_IMAGES`; it is mutually exclusive with the
 | `T_SCHEME_PARAM`          | float                                              | scheme-dependent | Schedule parameter.                                                            |
 | `OUTPUT_COORDS_PER_STEP`  | positive integer                                   | `1`              | Output interval.                                                               |
 | `MOVE_TO_CENTER_FREQ`     | integer                                            | `-1`             | Centering interval; non-positive disables it.                                  |
+| `DUMP_QUANTITIES`, `LOG_QUANTITIES` | list of str or `null` | `null` | MC trajectory columns and logger fields; null/omitted uses engine defaults (`Energy,X` / `Energy,delta_E,is_accept,temperature,X`). Allowed: `Energy`, `X`, `delta_E`, `is_accept`, `temperature`. |
 
 ### Model fields
 

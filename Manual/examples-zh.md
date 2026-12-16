@@ -330,8 +330,20 @@ runner.set_dimer_init_direction(X_diff)  # 可选；也可使用 X_DIFF_ATTR
 runner.run(MyModel, mode='ts')
 ```
 
-CLI 输入文件中，`DISPDATA_PATH` 使用 `DISP_DATA_READER_KWARGS` 读取；当它
-缺失时，`FSDATA_PATH` 使用 `FSDATA_READER_KWARGS` 读取。
+CLI 输入文件中，通过 `TASK: TS` 和 `TRANSITION_STATE.ALGO` 选择算法。初始
+方向优先取 `DISPDATA_PATH`；没有时取 `FSDATA_PATH` 插值得到的 IS/FS 中点
+方向；两者都没有时生成随机方向。从任一来源读入的方向都会挂到
+`TRANSITION_STATE.X_DIFF_ATTR` 指定的数据属性上（默认 `x_dimer`）。
+`DISPDATA_PATH` 使用 `DISP_DATA_READER_KWARGS` 读取，`FSDATA_PATH` 使用
+`FSDATA_READER_KWARGS` 读取。
+
+```yaml
+TASK: TS
+DATA_PATH: ./initial.bs
+DISPDATA_PATH: ./direction.bs
+TRANSITION_STATE:
+  ALGO: KRYLOV
+```
 
 ### 通过API运行 Metropolis 蒙特卡罗方法
 

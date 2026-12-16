@@ -339,8 +339,21 @@ runner.set_dimer_init_direction(X_diff)  # optional; X_DIFF_ATTR also works
 runner.run(MyModel, mode='ts')
 ```
 
-For CLI input files, `DISPDATA_PATH` uses `DISP_DATA_READER_KWARGS`; when it is
-absent, `FSDATA_PATH` uses `FSDATA_READER_KWARGS`.
+For CLI input files, select the algorithm with `TRANSITION_STATE.ALGO` and
+`TASK: TS`. The initial direction comes from `DISPDATA_PATH` when provided,
+otherwise from the interpolated IS/FS midpoint given by `FSDATA_PATH`, otherwise
+a random direction is generated. A direction read from either source is attached
+to the data attribute named by `TRANSITION_STATE.X_DIFF_ATTR` (default
+`x_dimer`). `DISPDATA_PATH` uses `DISP_DATA_READER_KWARGS`; `FSDATA_PATH` uses
+`FSDATA_READER_KWARGS`.
+
+```yaml
+TASK: TS
+DATA_PATH: ./initial.bs
+DISPDATA_PATH: ./direction.bs
+TRANSITION_STATE:
+  ALGO: KRYLOV
+```
 
 ## Metropolis Monte Carlo
 

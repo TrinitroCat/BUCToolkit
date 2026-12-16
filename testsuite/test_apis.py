@@ -332,7 +332,7 @@ MODEL_CONFIG:
 
 def _write_ts_inp(path, batch_size, device, output_dir, chk_dir):
     with open(path, 'w') as f:
-        f.write(f"""TASK: !!str OPT
+        f.write(f"""TASK: !!str TS
 START: !!int 2
 VERBOSE: !!int 1
 DEVICE: !!str '{device}'
@@ -341,6 +341,13 @@ OUTPUT_PATH: !!str {output_dir}
 OUTPUT_POSTFIX: !!str ts_test
 REDIRECT: !!bool true
 LOAD_CHK_FILE_PATH: '{chk_dir}/best_checkpoint_test_model_chk.pt'
+
+RELAXATION:
+  ALGO: !!str FIRE
+  E_THRES: !!float 1.e-4
+  F_THRES: !!float 0.05
+  MAXITER: !!int 1
+  STEPLENGTH: !!float 0.01
 
 TRANSITION_STATE:
   ALGO: !!str DIMER

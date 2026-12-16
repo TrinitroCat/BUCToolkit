@@ -47,6 +47,11 @@ class ConstrainedMolecularDynamics(_BaseAPI):
                 * For ENSEMBLE=NVE, T_INIT is only used to generate ramdom initial velocities by Boltzmann dist if V_init was not given.
                 * For ENSEMBLE=NVT, T_INIT is the target temperature of thermostat.
         OUTPUT_COORDS_PER_STEP: int, to control the frequency of outputting atom coordinates. If verbose = 3, atom velocities would also be outputted. Default: 1
+        DUMP_QUANTITIES: tuple/list of str or null, quantities written to the binary trajectory. Allowed:
+            Energy, Ek, temperature, X, V, Force, Fc, and G/w when Fixman is enabled. If omitted or null,
+            the default includes Fc and enabled Fixman fields.
+        LOG_QUANTITIES: tuple/list of str or null, quantities printed by the logger. Allowed names are the same.
+            If omitted or null, the default includes constraint diagnostics and enabled Fixman fields.
 
     References:
         [1] J. Chem. Phys., 2007, 126, 014101.
@@ -114,6 +119,10 @@ class ConstrainedMolecularDynamics(_BaseAPI):
         is_auto_fixman = (not isinstance(self.MD_config['require_fixman'], bool))
         if self.SAVE_PREDICTIONS:
             self.MD_config['output_file'] = self.PREDICTIONS_SAVE_FILE
+        if self.MD.get('DUMP_QUANTITIES') is not None:
+            self.MD_config['dump_quantities'] = self.MD['DUMP_QUANTITIES']
+        if self.MD.get('LOG_QUANTITIES') is not None:
+            self.MD_config['log_quantities'] = self.MD['LOG_QUANTITIES']
         if self.MD['ENSEMBLE'] == 'NVT':
             self.MD_config['thermostat'] = self.MD.get('THERMOSTAT', 'CSVR')
             self.MD_config['thermostat_config'] = self.MD.get('THERMOSTAT_CONFIG', dict())

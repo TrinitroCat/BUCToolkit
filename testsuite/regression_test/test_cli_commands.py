@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import warnings
 
 import numpy as np
 import yaml
@@ -188,12 +189,18 @@ class NonInteractiveCLICommandTests(unittest.TestCase):
         self.assertEqual(list(structures.Elements[0]), list(self.reference.Elements[0]))
         self.assertEqual(list(structures.Numbers[0]), list(self.reference.Numbers[0]))
 
-    def _write_task_config(self, task: str, task_config: dict) -> tuple[str, str]:
+    def _write_task_config(
+            self,
+            task: str,
+            task_config: dict,
+            output_tag: str | None = None,
+    ) -> tuple[str, str]:
         """Write a complete task input into the temporary test workspace.
 
         Args:
             task: Canonical CLI task name.
             task_config: Task-specific YAML fields.
+            output_tag: Optional unique suffix for the input and output paths.
 
         Returns:
             A tuple containing the input path and expected result path.
@@ -201,22 +208,30 @@ class NonInteractiveCLICommandTests(unittest.TestCase):
         config = copy.deepcopy(self.base_config)
         config.update(task_config)
         config["TASK"] = task
-        output_root = os.path.join(self._temporary.name, f"output_{task.lower()}")
+        tag = task.lower() if output_tag is None else output_tag
+        output_root = os.path.join(self._temporary.name, f"output_{tag}")
         result_path = os.path.join(output_root, "result")
         config["OUTPUT_ROOT"] = output_root
         config["PREDICTIONS_SAVE_FILE"] = result_path
-        input_path = os.path.join(self._temporary.name, f"{task.lower()}.inp")
+        input_path = os.path.join(self._temporary.name, f"{tag}.inp")
         with open(input_path, "w", encoding="utf-8") as stream:
             yaml.safe_dump(config, stream, sort_keys=False)
         return input_path, result_path
 
-    def _run_task(self, task: str, task_config: dict, result_reader):
+    def _run_task(
+            self,
+            task: str,
+            task_config: dict,
+            result_reader,
+            output_tag: str | None = None,
+    ):
         """Run one non-interactive command and load its binary result.
 
         Args:
             task: Canonical CLI task name.
             task_config: Task-specific YAML fields.
             result_reader: Callable that reads the task binary output.
+            output_tag: Optional unique suffix for the input and output paths.
 
         Returns:
             The populated result structure collection.
@@ -225,7 +240,9 @@ class NonInteractiveCLICommandTests(unittest.TestCase):
             AssertionError: If the command fails or does not create readable
                 output.
         """
-        input_path, result_path = self._write_task_config(task, task_config)
+        input_path, result_path = self._write_task_config(
+            task, task_config, output_tag=output_tag,
+        )
         command = (
             sys.executable,
             "-m",
@@ -289,29 +306,130 @@ class NonInteractiveCLICommandTests(unittest.TestCase):
         )
         self._assert_basic_structure_data(result)
 
-    def test_ts_command(self) -> None:
-        """Run a short Dimer TS command and inspect its output."""
+    def test_opt_command(self) -> None:
+        """Run a one-iteration OPT command and inspect its output."""
         result = self._run_task(
-            "TS",
+            "OPT",
             {
-                "DATA_TYPE": "BS",
-                "DATA_PATH": self.input_bs,
-                "DISPDATA_PATH": self.displacement_bs,
-                "TRANSITION_STATE": {
-                    "ALGO": "DIMER",
-                    "X_DIFF_ATTR": "x_dimer",
+                "DATA_TYPE": "POSCAR",
+                "DATA_PATH": self.vasp_dir,
+                "RELAXATION": {
+                    "ALGO": "FIRE",
                     "E_THRES": 0.0,
-                    "TORQ_THRES": 1.0e-2,
                     "F_THRES": 0.0,
-                    "MAXITER_TRANS": 1,
-                    "MAXITER_ROT": 1,
-                    "MAX_STEPLENGTH": 0.01,
-                    "DX": 1.0e-2,
+                    "MAXITER": 1,
+                    "STEPLENGTH": 0.01,
+                },
+                "TRANSITION_STATE": {
+                    "ALGO": "KRYLOV",
                 },
             },
             read_opt_structures,
         )
         self._assert_basic_structure_data(result)
+
+    def test_ts_command(self) -> None:
+        """Run a short TS command for every supported solver."""
+        relaxation = {
+            "ALGO": "FIRE",
+            "E_THRES": 0.0,
+            "F_THRES": 0.0,
+            "MAXITER": 1,
+            "STEPLENGTH": 0.01,
+        }
+        common_ts = {
+            "E_THRES": 0.0,
+            "TORQ_THRES": 1.0e-2,
+            "F_THRES": 0.0,
+            "MAXITER_TRANS": 1,
+            "MAXITER_ROT": 1,
+            "MAX_STEPLENGTH": 0.01,
+            "DX": 1.0e-2,
+            "STEPLENGTH": 0.01,
+            "MAXITER_EIG": 10,
+        }
+        cases = (
+            ("dimer", "DIMER", {"X_DIFF_ATTR": "x_dimer"}),
+            (
+                "krylov",
+                "krylov",
+                {"TORQ_THRES": 1.0e-12, "EIGEN_THRES": 1.0e-12},
+            ),
+            (
+                "krydyn",
+                "KRYDYN",
+                {
+                    "X_DIFF_ATTR": "ts_direction",
+                    "TORQ_THRES": 1.0e-12,
+                    "EIGEN_THRES": 1.0e-12,
+                },
+            ),
+        )
+        for tag, algo, extra in cases:
+            with self.subTest(algo=algo):
+                result = self._run_task(
+                    "TS",
+                    {
+                        "DATA_TYPE": "BS",
+                        "DATA_PATH": self.input_bs,
+                        "DISPDATA_PATH": self.displacement_bs,
+                        "RELAXATION": relaxation,
+                        "TRANSITION_STATE": {**common_ts, "ALGO": algo, **extra},
+                    },
+                    read_opt_structures,
+                    output_tag=f"ts_{tag}",
+                )
+                self._assert_basic_structure_data(result)
+
+    def test_ts_direction_attachment(self) -> None:
+        """CLI attaches file directions to the configured data attribute."""
+        from BUCToolkit.cli.main import parse_center_input_file
+
+        for tag, x_diff_attr in (("default", None), ("custom", "ts_direction")):
+            with self.subTest(x_diff_attr=x_diff_attr):
+                transition_state = {"ALGO": "DIMER"}
+                if x_diff_attr is not None:
+                    transition_state["X_DIFF_ATTR"] = x_diff_attr
+                input_path, _ = self._write_task_config(
+                    "TS",
+                    {
+                        "DATA_TYPE": "BS",
+                        "DATA_PATH": self.input_bs,
+                        "DISPDATA_PATH": self.displacement_bs,
+                        "TRANSITION_STATE": transition_state,
+                    },
+                    output_tag=f"ts_direction_{tag}",
+                )
+                _, runner, _ = parse_center_input_file(input_path)
+                expected_attr = "x_dimer" if x_diff_attr is None else x_diff_attr
+                for data in runner.TRAIN_DATA["data"]:
+                    self.assertTrue(hasattr(data, expected_attr))
+                    self.assertIsNotNone(getattr(data, expected_attr))
+
+    def test_ts_without_direction_does_not_mutate_data(self) -> None:
+        """Without a direction file the CLI leaves data attributes untouched."""
+        from BUCToolkit.cli.main import parse_center_input_file
+
+        input_path, _ = self._write_task_config(
+            "TS",
+            {
+                "DATA_TYPE": "BS",
+                "DATA_PATH": self.input_bs,
+                "TRANSITION_STATE": {
+                    "ALGO": "DIMER",
+                    "X_DIFF_ATTR": "x_dimer",
+                },
+            },
+            output_tag="ts_no_direction",
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            _, runner, _ = parse_center_input_file(input_path)
+        for data in runner.TRAIN_DATA["data"]:
+            self.assertFalse(hasattr(data, "x_dimer"))
+        self.assertFalse(
+            any("X_DIFF_ATTR" in str(item.message) for item in caught)
+        )
 
     def test_md_command(self) -> None:
         """Run a two-step MD command and inspect its trajectory."""

@@ -573,6 +573,8 @@ RELAXATION:
   LINESEARCH_THRES: !!float 0.02  # only for LINESEARCH = 'exact', threshold of exact line search.
   LINESEARCH_FACTOR: !!float 0.5  # Shrinkage factor for "Backtrack".
   REQUIRE_GRAD: !!bool False  # whether to toggle on auto-gradient during calculation.
+  DUMP_QUANTITIES: null  # null uses engine defaults (Energy, X, Force)
+  LOG_QUANTITIES: null   # null uses engine defaults (Energy, E_diff, F_eps, X, X_grad)
 
 # transition state
 TRANSITION_STATE:
@@ -584,16 +586,8 @@ TRANSITION_STATE:
   F_THRES: !!float 5.e-2    # see above
   MAXITER_TRANS: !!int 300  # maximum iteration number of translation steps
   DX: !!float 1.e-2         # length for finite difference to calc. Hessian-vector prod.
-  DUMP_QUANTITIES:  # quantities written to the optimizer dump
-    - !!str Energy
-    - !!str X
-    - !!str Force
-  LOG_QUANTITIES:   # quantities printed by the logger
-    - !!str Energy
-    - !!str E_diff
-    - !!str F_eps
-    - !!str X
-    - !!str X_grad
+  DUMP_QUANTITIES: null  # null uses engine defaults (Energy, X, Force)
+  LOG_QUANTITIES: null   # null uses engine defaults (Energy, E_diff, F_eps, X, X_grad)
   REQUIRE_GRAD: !!bool False  # see above
   # DIMER only
   CURVATURE_THRES: !!float -0.1  # curvature threshold for rotation convergence
@@ -626,6 +620,8 @@ NEB:
   F_THRESHOLD: !!float 0.05   # see args in section `RELAXATION`
   MAXITER: !!int 20           # see args in section `RELAXATION`
   REQUIRE_GRAD: !!bool False  # see args in section `RELAXATION`
+  DUMP_QUANTITIES: null  # null uses engine defaults (Energy, X, Force)
+  LOG_QUANTITIES: null   # null uses engine defaults (Energy, E_diff, F_eps, X, X_grad)
 
 # molecular dynamics
 MD:
@@ -638,6 +634,8 @@ MD:
   MAX_STEP: !!int 100  # total time (fs) = TIME_STEP * MAX_STEP
   T_INIT: !!float 298.15  # Initial Temperature, Unit: K. For ENSEMBLE=NVE, T_INIT is only used to generate ramdom initial velocities by Boltzmann dist.
   OUTPUT_COORDS_PER_STEP: !!int 1  # To control the frequency of outputting atom coordinates. If verbose = 3, atom velocities would also be outputted.
+  DUMP_QUANTITIES: null     # quantities written to the trajectory; null uses engine defaults (MD: Energy, X, V, Force; CMD adds Fc and enabled Fixman G/w)
+  LOG_QUANTITIES: null      # quantities printed by the logger; null uses engine defaults
   MOVE_TO_CENTER_FREQ: !!int 20   # how many steps that move atoms to the barycenter and zeroize the bulk velocities
   
   # Followings are Constrained MD only  <<<
@@ -664,6 +662,8 @@ MC:
   T_SCHEME_PARAM: !!float 0.  # the parameter to control temperature updating. See class `BatchMC.MetropolisMC.MMC` for details.
   OUTPUT_COORDS_PER_STEP: !!int 1  # see `MD` section above
   MOVE_TO_CENTER_FREQ: !!int 20    # see `MD` section above
+  DUMP_QUANTITIES: null  # null uses engine defaults (Energy, X)
+  LOG_QUANTITIES: null   # null uses engine defaults (Energy, delta_E, is_accept, temperature, X)
 
 # model configs
 MODEL_TYPE: !!str pyg  # pyg, pyg_multi, mace, vasp, or custom

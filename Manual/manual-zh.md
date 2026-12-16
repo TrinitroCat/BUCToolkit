@@ -95,6 +95,8 @@ CLI 使用 `buctoolkit -i input.yml` 或 `buctoolkit input.yml` 读取 YAML。�
 `E_THRES`、`F_THRES` 和 `MAXITER` 控制收敛；`STEPLENGTH`、`USE_BB`、
 `LINESEARCH`、`LINESEARCH_MAXITER`、`LINESEARCH_THRES` 和
 `LINESEARCH_FACTOR` 控制步长及线搜索；`REQUIRE_GRAD` 控制自动梯度。
+`DUMP_QUANTITIES` 和 `LOG_QUANTITIES` 选择优化器 dump 与日志量；缺省或
+`null` 使用引擎默认值，可取 `Energy`、`X`、`Force`、`E_diff`、`F_eps`、`X_grad`。
 参见[结构优化示例](examples-zh.md#structure-optimization-with-the-api)。
 
 ### `TRANSITION_STATE`
@@ -128,7 +130,8 @@ CLI 使用 `buctoolkit -i input.yml` 或 `buctoolkit input.yml` 读取 YAML。�
 `KRYLOV` 内部将 `steplength_sheme` 固定为 `trust_region`；low-level 类中的其余
 scheme 仍属实验路径，API 不暴露。CLI 的 TS 输入中，`DISPDATA_PATH` 使用
 `DISP_DATA_READER_KWARGS` 读取；当它缺失时，`FSDATA_PATH` 使用
-`FSDATA_READER_KWARGS` 读取。参见[过渡态搜索](examples-zh.md#transition-state-search)。
+`FSDATA_READER_KWARGS` 读取。从任一来源读入的方向都会挂到 `X_DIFF_ATTR`
+指定的数据属性上；两者均未提供时使用随机方向。参见[过渡态搜索](examples-zh.md#transition-state-search)。
 
 ### `VIBRATION`
 
@@ -146,6 +149,9 @@ scheme 仍属实验路径，API 不暴露。CLI 的 TS 输入中，`DISPDATA_PAT
 常数；`OPTIMIZER` 当前为 `FIRE`，其额外参数放在 `OPTIMIZER_CONFIGS`；
 `STEPLENGTH`、`E_THRESHOLD`、`F_THRESHOLD` 和 `MAXITER` 控制优化步长、
 能量/力阈值及最大迭代数；`REQUIRE_GRAD` 控制自动梯度。
+`DUMP_QUANTITIES` 和 `LOG_QUANTITIES` 可作为顶层字段传入内部 FIRE 优化器
+（优先于 `OPTIMIZER_CONFIGS` 中的同名项）；缺省或 `null` 使用引擎默认值，
+可取 `Energy`、`X`、`Force`、`E_diff`、`F_eps`、`X_grad`。
 
 ### `MD` 与 CMD
 
@@ -158,6 +164,7 @@ scheme 仍属实验路径，API 不暴露。CLI 的 TS 输入中，`DISPDATA_PAT
 | `MAX_STEP`               | 正整数                                  | 实现默认值         | 积分步数。                                                                                                                                                                                             |
 | `T_INIT`                 | 正浮点数，K                             | `298.15`           | 初始/目标温度。                                                                                                                                                                                        |
 | `OUTPUT_COORDS_PER_STEP` | 正整数                                  | `1`                | 坐标输出间隔。                                                                                                                                                                                         |
+| `DUMP_QUANTITIES`、`LOG_QUANTITIES` | 字符串列表或 `null`            | `null`             | 轨迹列与日志字段；`null` 使用引擎默认值。MD 默认为 `Energy,X,V,Force` 和 `Energy,Ek,temperature,X,V`；CMD 默认还包含 `Fc` 及启用的 Fixman `G`,`w`。允许的名称随所选引擎而定。 |
 | `MOVE_TO_CENTER_FREQ`    | 整数                                    | low-level 为 `-1`  | 质心平移和整体速度清零的周期；非正数关闭。                                                                                                                                                             |
 | `CONSTRAINTS_FILE`       | 路径                                    | 无                 | 约束函数所在 Python 文件。                                                                                                                                                                             |
 | `CONSTRAINTS_FUNC`       | 函数名                                  | 无                 | 文件中的约束函数。                                                                                                                                                                                     |
@@ -185,6 +192,9 @@ API 不再读取。两种 CMD 都要求 `BATCH_SIZE: 1`。也可以用
 `Uniform`；`COORDINATE_UPDATE_PARAM` 是位移尺度；`MAXITER` 是步数；
 `T_INIT`、`T_SCHEME`、`T_UPDATE_FREQ` 和 `T_SCHEME_PARAM` 控制温度；
 `OUTPUT_COORDS_PER_STEP` 和 `MOVE_TO_CENTER_FREQ` 控制输出及质心处理。
+`DUMP_QUANTITIES` 和 `LOG_QUANTITIES` 选择 MC 轨迹列与日志字段；缺省或
+`null` 使用引擎默认值（`Energy,X` / `Energy,delta_E,is_accept,temperature,X`），
+可取 `Energy`、`X`、`delta_E`、`is_accept`、`temperature`。
 参见[Metropolis 示例](examples-zh.md#metropolis-monte-carlo)。
 
 ### 模型参数
