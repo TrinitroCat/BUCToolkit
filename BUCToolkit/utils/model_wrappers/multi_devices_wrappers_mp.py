@@ -198,6 +198,8 @@ class Model_Wrapper_pyg_MultiDevice(_BaseWrapper):
     control pipes carry only commands and occasional assignment updates.
     """
     __slots__ = ('_model', 'forces', 'X', )
+    _WRAPPER_TYPE = 'pyg'
+
     def __init__(self, model, pos_attr_name='pos', devices_list: List[str] = None,
                  is_dynamic_workload: bool = False) -> None:
         """

@@ -14,6 +14,13 @@ CONFIG_STUB = {
     "VERBOSE": (1, int, "verbosity level for log output"),
     "DEVICE": ("cpu", str, "the device on which the task would run"),
     "BATCH_SIZE": (1, int, "the batch size of input data during calculation"),
+    "N_BATCH_BLOCK": (-1, int, "maximum number of structures in one model-evaluation block; <= 0 disables blocking"),
+    "SPLITTER": ("auto", str, "func-evaluation batch splitter preset: auto, basic, pyg, or custom"),
+    "GRAD_SPLITTER": ("auto", str, "grad-evaluation batch splitter preset: auto, basic, pyg, or custom"),
+    "SPLITTER_FILE": (None, str, "path to custom func splitter source file"),
+    "SPLITTER_NAME": (None, str, "name of custom func splitter in SPLITTER_FILE"),
+    "GRAD_SPLITTER_FILE": (None, str, "path to custom grad splitter source file"),
+    "GRAD_SPLITTER_NAME": (None, str, "name of custom grad splitter in GRAD_SPLITTER_FILE"),
 
     # I/O configs
     "LOAD_CHK_FILE_PATH": ("your/model/checkpoint/file/path", str, "path of model checkpoint to load"),
@@ -29,6 +36,9 @@ CONFIG_STUB = {
     "DATA_NAME_SELECTOR": (".*$", str, "regular expression to select data names. Only matched names will be loaded"),
     "FSDATA_PATH": ("your/final/state/data/path", str, "path for final state data, used for calculations requiring both initial and final states, e.g., CI-NEB"),
     "FSDATA_READER_KWARGS": ({}, dict, "keyword arguments for the structure reader of FSDATA_PATH"),
+    "IMAGES_DATA_PATH_LIST": (None, list, "CLI-only CMD batch paths; each entry is one image set/batch. Mutually exclusive with FSDATA_PATH/FSDATA_READER_KWARGS; N_IMAGES is ignored"),
+    "IMAGES_DATA_READER_KWARGS": ({}, dict, "CLI-only keyword arguments for the structure reader of each IMAGES_DATA_PATH_LIST entry"),
+    "IMAGES_WEIGHTS": (None, list, "CLI-only flat weights reused for every batch, or a nested list with one weight list per batch"),
     "DISPDATA_PATH": ("your/displacement/data/path", str, "path for displacement data, used for calculations requiring initial guess of a direction, e.g., Dimer"),
     "DISP_DATA_READER_KWARGS": ({}, dict, "keyword arguments for the structure reader of DISPDATA_PATH"),
     "VAL_SET_PATH": ("your/validation/set/path", str, "path for validation set, used for training that requires validation data"),
@@ -85,6 +95,8 @@ CONFIG_STUB = {
         "LINESEARCH_THRES": (0.02, float, "threshold for exact line search"),
         "LINESEARCH_FACTOR": (0.5, float, "shrinkage factor for backtracking"),
         "REQUIRE_GRAD": (False, bool, "whether to toggle on auto-gradient during calculation"),
+        "DUMP_QUANTITIES": (None, list, "quantities written to the optimizer dump; null uses engine defaults (Energy, X, Force)"),
+        "LOG_QUANTITIES": (None, list, "quantities printed by the logger; null uses engine defaults (Energy, E_diff, F_eps, X, X_grad)"),
     },
 
     # Transition state
@@ -96,8 +108,8 @@ CONFIG_STUB = {
         "F_THRES": (5e-2, float, "force threshold for convergence"),
         "MAXITER_TRANS": (300, int, "maximum number of translation steps"),
         "DX": (1e-2, float, "finite difference length for Hessian-vector product"),
-        "DUMP_QUANTITIES": (["Energy", "X", "Force"], list, "quantities written to the optimizer dump"),
-        "LOG_QUANTITIES": (["Energy", "E_diff", "F_eps", "X", "X_grad"], list, "quantities printed by the logger"),
+        "DUMP_QUANTITIES": (None, list, "quantities written to the optimizer dump; null uses engine defaults (Energy, X, Force)"),
+        "LOG_QUANTITIES": (None, list, "quantities printed by the logger; null uses engine defaults (Energy, E_diff, F_eps, X, X_grad)"),
         "REQUIRE_GRAD": (False, bool, "whether to toggle on auto-gradient during calculation"),
         "CURVATURE_THRES": (-0.1, float, "DIMER only: curvature threshold for rotation convergence"),
         "MAXITER_ROT": (10, int, "DIMER only: maximum number of rotation steps"),
@@ -121,7 +133,7 @@ CONFIG_STUB = {
     # NEB transition state
     "NEB": {
         "ALGO": ("CI-NEB", str, "NEB algorithm. Options: CI-NEB"),
-        "N_IMAGES": (7, int, "number of images for CI-NEB calculation"),
+        "N_IMAGES": (7, int, "number of intermediate images for CI-NEB; the image set contains N_IMAGES + 2 images including both endpoints"),
         "SPRING_CONST": (5.0, float, "spring constant for NEB"),
         "OPTIMIZER": ("FIRE", str, "optimizer for CI-NEB. Currently only FIRE supported"),
         "STEPLENGTH": (0.2, float, "initial step length for optimizer"),
@@ -129,6 +141,8 @@ CONFIG_STUB = {
         "F_THRESHOLD": (0.05, float, "force threshold for convergence"),
         "MAXITER": (20, int, "maximum number of iterations"),
         "REQUIRE_GRAD": (False, bool, "whether to toggle on auto-gradient during calculation"),
+        "DUMP_QUANTITIES": (None, list, "quantities written to the optimizer dump; null uses engine defaults (Energy, X, Force)"),
+        "LOG_QUANTITIES": (None, list, "quantities printed by the logger; null uses engine defaults (Energy, E_diff, F_eps, X, X_grad)"),
     },
 
     # Molecular dynamics
@@ -143,9 +157,12 @@ CONFIG_STUB = {
         "MAX_STEP": (100, int, "total number of MD steps. Total time = TIME_STEP * MAX_STEP"),
         "T_INIT": (298.15, float, "initial temperature. Unit: K. For NVE, used to generate random initial velocities"),
         "OUTPUT_COORDS_PER_STEP": (1, int, "frequency of outputting atom coordinates. If verbose=3, velocities also output"),
+        "DUMP_QUANTITIES": (None, list, "quantities written to the trajectory; null uses task defaults (MD: Energy,X,V,Force; CMD adds Fc and enabled Fixman fields). Allowed: Energy, Ek, temperature, X, V, Force, and CMD Fc/G/w"),
+        "LOG_QUANTITIES": (None, list, "quantities printed by the logger; null uses task defaults. Allowed names match DUMP_QUANTITIES"),
 
         "CONSTR_MD_SCHEME": ("BLUE_MOON", str, "constrained MD scheme. Options: BLUE_MOON, SLOW_GROWTH"),
-        "N_IMAGES": (3, int, "BLUE_MOON interpolation images; SLOW_GROWTH parallel copies"),
+        "N_IMAGES": (3, int, "Image count consumed by the image-set generator; SLOW_GROWTH parallel copies. Ignored for IMAGES_DATA_PATH_LIST"),
+        "IMAGE_INTERP_METHOD": ("gaussian_legendre", str, "BLUE_MOON image placement used when generating images. Options: linear, gaussian_legendre, gauss_hermite, gauss_laguerre, lobatto, chebyshev"),
         "CONSTR_THRESHOLD": ("auto", (str, float), "The threshold of constraints violated. A positive float, or 'auto' to estimate it at initialization"),
         "REQUIRE_FIXMAN": ("auto", str, "`auto` means `True` for `BLUE_MOON` and False for `SLOW_GROWTH`. One may also set True/False manually"),
         "CONSTRAINTS_FILE": ("./constraints.py", str, "path to constraints function file"),
@@ -166,6 +183,8 @@ CONFIG_STUB = {
         "T_SCHEME_PARAM": (0.0, float, "parameter passed to the temperature scheme"),
         "OUTPUT_COORDS_PER_STEP": (1, int, "frequency of writing coordinates"),
         "MOVE_TO_CENTER_FREQ": (20, int, "frequency of moving structures to their center"),
+        "DUMP_QUANTITIES": (None, list, "quantities written to the MC trajectory; null uses engine defaults (Energy, X). Allowed: Energy, X, delta_E, is_accept, temperature"),
+        "LOG_QUANTITIES": (None, list, "quantities printed by the logger; null uses engine defaults (Energy, delta_E, is_accept, temperature, X)"),
     },
 
     # Model configs

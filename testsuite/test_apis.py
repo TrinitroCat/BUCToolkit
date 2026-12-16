@@ -17,7 +17,13 @@ import torch as th
 
 from BUCToolkit.io import OUTCAR2Feat
 from BUCToolkit.Preprocessing.preprocessing import CreatePygData
-from BUCToolkit.api.DataLoaders import PyGDataLoader, ISFSPyGDataLoader
+from BUCToolkit.api.DataLoaders import (
+    ImageDataLoader,
+    PyGDataLoader,
+    make_blue_moon_points,
+    make_neb_points,
+    make_slow_growth_images,
+)
 from BUCToolkit.api.Trainer import Trainer
 from BUCToolkit.api.Losses import Energy_Force_Loss, Energy_Loss
 from BUCToolkit.api.ModelOptims import FIRELikeOptimizer, LangevinOptimizer
@@ -326,7 +332,7 @@ MODEL_CONFIG:
 
 def _write_ts_inp(path, batch_size, device, output_dir, chk_dir):
     with open(path, 'w') as f:
-        f.write(f"""TASK: !!str OPT
+        f.write(f"""TASK: !!str TS
 START: !!int 2
 VERBOSE: !!int 1
 DEVICE: !!str '{device}'
@@ -335,6 +341,13 @@ OUTPUT_PATH: !!str {output_dir}
 OUTPUT_POSTFIX: !!str ts_test
 REDIRECT: !!bool true
 LOAD_CHK_FILE_PATH: '{chk_dir}/best_checkpoint_test_model_chk.pt'
+
+RELAXATION:
+  ALGO: !!str FIRE
+  E_THRES: !!float 1.e-4
+  F_THRES: !!float 0.05
+  MAXITER: !!int 1
+  STEPLENGTH: !!float 0.01
 
 TRANSITION_STATE:
   ALGO: !!str DIMER
@@ -544,7 +557,7 @@ def run_api_tests(
         # Step 8: Constrained Molecular Dynamics test
         # ----------------------------------------------------------------
         from _toy_models import GNNLJDirectionalEAM
-        cmd_data = {'data': data_list[:4]}
+        cmd_data = make_slow_growth_images(data_list[:4], n_images=5)
         _write_cmd_inp(cmd_inp, batch_size=1, device=device, output_dir=cmd_log_dir, chk_dir=log_dir)
         runner_cmd = ConstrainedMolecularDynamics(cmd_inp)
 
@@ -556,7 +569,7 @@ def run_api_tests(
         #runner_cmd.set_constr_val(constr_func(data_list[0].pos))
 
         runner_cmd.set_dataset(cmd_data)
-        runner_cmd.set_dataloader(PyGDataLoader)
+        runner_cmd.set_dataloader(ImageDataLoader)
         runner_cmd.run(GNNLJDirectionalEAM)
         print(f'  ConstrainedMD (Slow-growth): {min(12, n_use)} structures OK')
 
@@ -571,11 +584,15 @@ def run_api_tests(
         feat_neb.read(os.listdir(outcar_dir)[0:1], n_core=2)
         data_neb_list = CreatePygData(0).feat2data_list(feat_neb, n_core=2)
 
-        neb_data = {'dataIS': data_neb_list[0:3], 'dataFS': data_neb_list[-3:]}
+        neb_data = make_neb_points(
+            data_neb_list[0:3],
+            data_neb_list[-3:],
+            n_intermediate=3,
+        )
         _write_neb_inp(neb_inp, batch_size=1, device=device, output_dir=neb_log_dir, chk_dir=log_dir)
         runner_neb = ClimbingImageNudgedElasticBand(neb_inp)
         runner_neb.set_dataset(neb_data)
-        runner_neb.set_dataloader(ISFSPyGDataLoader, )
+        runner_neb.set_dataloader(ImageDataLoader)
         runner_neb.run(GNNLJDirectionalEAM)
         print(f'  NEB: 2 bands OK')
 
@@ -583,7 +600,6 @@ def run_api_tests(
         # Step 10: Blue-Moon ensemble test
         # ----------------------------------------------------------------
         from _toy_models import GNNLJDirectionalEAM
-        blum_data = {'dataIS': data_neb_list[0:3], 'dataFS': data_neb_list[-3:]}
         _write_blum_inp(blum_inp, batch_size=1, device=device, output_dir=blum_log_dir, chk_dir=log_dir)
         runner_cmd = ConstrainedMolecularDynamics(blum_inp)
 
@@ -595,8 +611,15 @@ def run_api_tests(
         runner_cmd.set_constr_func(constr_func)
         # runner_cmd.set_constr_val(constr_func(data_list[0].pos))
 
+        blum_data = make_blue_moon_points(
+            data_neb_list[0:3],
+            data_neb_list[-3:],
+            constr_func,
+            n_points=5,
+            method='gaussian_legendre',
+        )
         runner_cmd.set_dataset(blum_data)
-        runner_cmd.set_dataloader(ISFSPyGDataLoader)
+        runner_cmd.set_dataloader(ImageDataLoader)
         runner_cmd.run(GNNLJDirectionalEAM)
         print(f'  ConstrainedMD (Blue-Moon): {min(12, n_use)} structures OK')
 

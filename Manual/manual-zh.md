@@ -32,6 +32,7 @@ CLI 使用 `buctoolkit -i input.yml` 或 `buctoolkit input.yml` 读取 YAML。�
 | `VERBOSE` | 非负整数 | `1` | 文本输出详细程度；`0` 静默，更高值会输出更多数组。[输出示例](examples-zh.md#read-and-convert-results) |
 | `DEVICE` | Torch device 字符串 | `cpu` | 模型和计算所用设备。[API 设置](examples-zh.md#common-api-setup) |
 | `BATCH_SIZE` | 正整数 | `1` | DataLoader 每批结构数；当前 CMD 要求为 `1`。[batch 形状](examples-zh.md#batch-layout) |
+| `N_BATCH_BLOCK` | 整数 | `-1` | 单次内层模型评估块的最大结构数；非正值关闭分块。[模型分块评估](#模型分块评估) |
 
 ### I/O 与数据参数
 
@@ -51,6 +52,9 @@ CLI 使用 `buctoolkit -i input.yml` 或 `buctoolkit input.yml` 读取 YAML。�
 | `DATA_READER_KWARGS` | 映射 | 传给 `DATA_PATH` 和 `VAL_SET_PATH` 对应结构读取器的额外关键字参数；不会被其他数据路径继承。 |
 | `FSDATA_PATH` | 路径 | NEB、Blue-Moon CMD 等成对任务的终态数据。[Blue-Moon CMD](examples-zh.md#blue-moon-cmd) |
 | `FSDATA_READER_KWARGS` | 映射 | 仅传给 `FSDATA_PATH` 对应结构读取器的额外关键字参数。 |
+| `IMAGES_DATA_PATH_LIST` | 路径列表 | 仅 CLI：CMD 的 batch 路径；每个 entry 是一个镜像集/batch，读取其中全部结构并合并。与 `FSDATA_PATH`/`FSDATA_READER_KWARGS` 互斥，并忽略 `N_IMAGES`。 |
+| `IMAGES_DATA_READER_KWARGS` | 映射 | 仅 CLI：`IMAGES_DATA_PATH_LIST` 每项结构读取器的关键字参数。 |
+| `IMAGES_WEIGHTS` | 列表 | 仅 CLI：平铺权重会复用于所有 batch；嵌套列表则为每个 batch 单独给一组。结构数与权重数不匹配的 batch 会警告并跳过。 |
 | `DISPDATA_PATH` | 路径 | DIMER、KRYLOV、KRYDYN 过渡态搜索的初始位移/方向数据。 |
 | `DISP_DATA_READER_KWARGS` | 映射 | 仅传给 `DISPDATA_PATH` 对应结构读取器的额外关键字参数。 |
 | `VAL_SET_PATH` | 路径 | 训练时显式指定验证集。 |
@@ -91,6 +95,8 @@ CLI 使用 `buctoolkit -i input.yml` 或 `buctoolkit input.yml` 读取 YAML。�
 `E_THRES`、`F_THRES` 和 `MAXITER` 控制收敛；`STEPLENGTH`、`USE_BB`、
 `LINESEARCH`、`LINESEARCH_MAXITER`、`LINESEARCH_THRES` 和
 `LINESEARCH_FACTOR` 控制步长及线搜索；`REQUIRE_GRAD` 控制自动梯度。
+`DUMP_QUANTITIES` 和 `LOG_QUANTITIES` 选择优化器 dump 与日志量；缺省或
+`null` 使用引擎默认值，可取 `Energy`、`X`、`Force`、`E_diff`、`F_eps`、`X_grad`。
 参见[结构优化示例](examples-zh.md#structure-optimization-with-the-api)。
 
 ### `TRANSITION_STATE`
@@ -124,7 +130,8 @@ CLI 使用 `buctoolkit -i input.yml` 或 `buctoolkit input.yml` 读取 YAML。�
 `KRYLOV` 内部将 `steplength_sheme` 固定为 `trust_region`；low-level 类中的其余
 scheme 仍属实验路径，API 不暴露。CLI 的 TS 输入中，`DISPDATA_PATH` 使用
 `DISP_DATA_READER_KWARGS` 读取；当它缺失时，`FSDATA_PATH` 使用
-`FSDATA_READER_KWARGS` 读取。参见[过渡态搜索](examples-zh.md#transition-state-search)。
+`FSDATA_READER_KWARGS` 读取。从任一来源读入的方向都会挂到 `X_DIFF_ATTR`
+指定的数据属性上；两者均未提供时使用随机方向。参见[过渡态搜索](examples-zh.md#transition-state-search)。
 
 ### `VIBRATION`
 
@@ -137,10 +144,14 @@ scheme 仍属实验路径，API 不暴露。CLI 的 TS 输入中，`DISPDATA_PAT
 
 ### `NEB`
 
-`ALGO` 当前为 `CI-NEB`；`N_IMAGES` 是路径镜像数；`SPRING_CONST` 是弹簧
+`ALGO` 当前为 `CI-NEB`；`N_IMAGES` 是中间镜像数，镜像集共包含
+`N_IMAGES + 2` 个结构（含两端点）；`SPRING_CONST` 是弹簧
 常数；`OPTIMIZER` 当前为 `FIRE`，其额外参数放在 `OPTIMIZER_CONFIGS`；
 `STEPLENGTH`、`E_THRESHOLD`、`F_THRESHOLD` 和 `MAXITER` 控制优化步长、
 能量/力阈值及最大迭代数；`REQUIRE_GRAD` 控制自动梯度。
+`DUMP_QUANTITIES` 和 `LOG_QUANTITIES` 可作为顶层字段传入内部 FIRE 优化器
+（优先于 `OPTIMIZER_CONFIGS` 中的同名项）；缺省或 `null` 使用引擎默认值，
+可取 `Energy`、`X`、`Force`、`E_diff`、`F_eps`、`X_grad`。
 
 ### `MD` 与 CMD
 
@@ -153,21 +164,27 @@ scheme 仍属实验路径，API 不暴露。CLI 的 TS 输入中，`DISPDATA_PAT
 | `MAX_STEP`               | 正整数                                  | 实现默认值         | 积分步数。                                                                                                                                                                                             |
 | `T_INIT`                 | 正浮点数，K                             | `298.15`           | 初始/目标温度。                                                                                                                                                                                        |
 | `OUTPUT_COORDS_PER_STEP` | 正整数                                  | `1`                | 坐标输出间隔。                                                                                                                                                                                         |
+| `DUMP_QUANTITIES`、`LOG_QUANTITIES` | 字符串列表或 `null`            | `null`             | 轨迹列与日志字段；`null` 使用引擎默认值。MD 默认为 `Energy,X,V,Force` 和 `Energy,Ek,temperature,X,V`；CMD 默认还包含 `Fc` 及启用的 Fixman `G`,`w`。允许的名称随所选引擎而定。 |
 | `MOVE_TO_CENTER_FREQ`    | 整数                                    | low-level 为 `-1`  | 质心平移和整体速度清零的周期；非正数关闭。                                                                                                                                                             |
 | `CONSTRAINTS_FILE`       | 路径                                    | 无                 | 约束函数所在 Python 文件。                                                                                                                                                                             |
 | `CONSTRAINTS_FUNC`       | 函数名                                  | 无                 | 文件中的约束函数。                                                                                                                                                                                     |
 | `CONSTRAINTS_VAL_FUNC`   | 函数名或 `null`                         | `null`             | 同文件中的可选时间目标函数 `constr_val(t)` 或 `constr_val(t, c0)`；`c0` 为每次初始化时的 `constr_func(X_init)`值。`null` 默认固定为初始构型约束函数值。[约束函数](examples-zh.md#constraint-functions) |
 | `REQUIRE_GRAD`           | 布尔值                                  | `false`            | 是否开启自动梯度。                                                                                                                                                                                     |
 | `CONSTR_MD_SCHEME`       | `SLOW_GROWTH`、`BLUE_MOON`              | 模板值             | CMD 模式。                                                                                                                                                                                             |
-| `N_IMAGES`               | 正整数                                  | `1` 或模板值       | Blue-Moon 插值镜像数；Slow-growth 并行副本数。单条轨迹设为 `1`。[Slow-growth](examples-zh.md#slow-growth-cmd)                                                                                          |
+| `N_IMAGES`               | 正整数                                  | `1` 或模板值       | 由镜像生成器消费的镜像数；Slow-growth 并行副本数。`IMAGES_DATA_PATH_LIST` 存在时忽略。[Slow-growth](examples-zh.md#slow-growth-cmd)                                                                     |
+| `IMAGE_INTERP_METHOD`    | `linear`、`gaussian_legendre`、`gauss_hermite`、`gauss_laguerre`、`lobatto`、`chebyshev` | `gaussian_legendre` | BLUE_MOON 生成镜像时使用的布点方式。 |
 | `CONSTR_THRESHOLD`       | 正浮点数或 `'auto'`                     | `'auto'`           | 约束收敛限, 单位与具体约束的广义坐标相同. `'auto'` 在初始化时估计可达到的残差下界.                                                                                                                     |
 | `REQUIRE_FIXMAN`         | 布尔值 or "auto"                        | `"auto"`           | `auto` 意为 `BLUE_MOON` 设为 True, `SLOW_GROWTH` 设为False. 可手动设置 True/False.                                                                                                                     |
 
 
 CLI 的 `BLUE_MOON` 从 `DATA_PATH`/`FSDATA_PATH` 读取成对结构（分别使用
-`DATA_READER_KWARGS`/`FSDATA_READER_KWARGS`）并使用 `ISFSPyGDataLoader`；
-`SLOW_GROWTH` 只读取 `DATA_PATH` 并使用 `PyGDataLoader`。当前两种 CMD 都要求
-`BATCH_SIZE: 1`。
+`DATA_READER_KWARGS`/`FSDATA_READER_KWARGS`），由 `make_blue_moon_points`
+生成镜像并使用 `ImageDataLoader`；`SLOW_GROWTH` 只读取 `DATA_PATH`，由
+`make_slow_growth_images` 复制结构并使用同一 loader。`N_IMAGES` 只配置生成器，
+API 不再读取。两种 CMD 都要求 `BATCH_SIZE: 1`。也可以用
+`IMAGES_DATA_PATH_LIST`（配合 `IMAGES_DATA_READER_KWARGS` 和可选的
+`IMAGES_WEIGHTS`）直接给出 CMD 镜像，此时忽略 `N_IMAGES`，且与 `FSDATA_*`
+互斥。
 
 ### `MC`
 
@@ -175,6 +192,9 @@ CLI 的 `BLUE_MOON` 从 `DATA_PATH`/`FSDATA_PATH` 读取成对结构（分别使
 `Uniform`；`COORDINATE_UPDATE_PARAM` 是位移尺度；`MAXITER` 是步数；
 `T_INIT`、`T_SCHEME`、`T_UPDATE_FREQ` 和 `T_SCHEME_PARAM` 控制温度；
 `OUTPUT_COORDS_PER_STEP` 和 `MOVE_TO_CENTER_FREQ` 控制输出及质心处理。
+`DUMP_QUANTITIES` 和 `LOG_QUANTITIES` 选择 MC 轨迹列与日志字段；缺省或
+`null` 使用引擎默认值（`Energy,X` / `Energy,delta_E,is_accept,temperature,X`），
+可取 `Energy`、`X`、`delta_E`、`is_accept`、`temperature`。
 参见[Metropolis 示例](examples-zh.md#metropolis-monte-carlo)。
 
 ### 模型参数
@@ -186,6 +206,44 @@ CLI 的 `BLUE_MOON` 从 `DATA_PATH`/`FSDATA_PATH` 读取成对结构（分别使
 `vasp` 使用由 `MODEL_WRAPPER_CONFIG` 配置的外部进程包装器。自定义包装器通过
 `MODEL_WRAPPER_FILE` 和 `MODEL_WRAPPER_NAME` 加载，且必须继承 `_BaseWrapper`。
 `START`、`LOAD_CHK_FILE_PATH` 和 `STRICT_LOAD` 控制参数读取。参见[模型与 checkpoint](examples-zh.md#configure-a-model-and-checkpoint)。
+
+### 模型分块评估
+
+`N_BATCH_BLOCK > 0` 时，支持的模型 wrapper 会以不超过该值的结构数为块评估，外部 batch 协议不变。
+非正值关闭分块。内置 `pyg`、`pyg_multi` 和推理 MACE wrapper 使用成对 `pyg` 路径：
+逐块同时评估 Energy 和 Grad，因为此类模型推理会同时产出能量和力。
+
+`MODEL_TYPE: custom` 使用 `SPLITTER` 和 `GRAD_SPLITTER`；自定义 wrapper 必须选择
+`basic`、`pyg` 或 `custom`；默认的 `auto` 表示未选择分块器，会发出警告。`GRAD_SPLITTER: auto`
+复用函数分块器。
+
+| 参数 | 取值/类型 | 说明 |
+| --- | --- | --- |
+| `SPLITTER` | `auto`、`basic`、`pyg`、`custom` | 自定义 wrapper 的函数评估分块器。 |
+| `GRAD_SPLITTER` | `auto`、`basic`、`pyg`、`custom` | 梯度评估分块器；`auto` 复用 `SPLITTER`。 |
+| `SPLITTER_FILE`、`SPLITTER_NAME` | 路径、名称 | `SPLITTER=custom` 时加载自定义函数分块器；两者必须同时提供。 |
+| `GRAD_SPLITTER_FILE`、`GRAD_SPLITTER_NAME` | 路径、名称 | `GRAD_SPLITTER=custom` 时加载自定义梯度分块器；两者都未提供时复用函数分块器。 |
+
+`basic` 沿 `X` 第一维切分规则结构批次。`pyg` 是显式 PyG 风格图协议；其 graph 固定为
+`args[0]`，结构边界来自图的 `batch`/`ptr` 布局。它按原子分组切分扁平化后的 `X`，
+blocked wrapper 在组装后按调用方的原始 `X` 形状恢复梯度，不再根据 `X.shape` 推断布局。
+通用 wrapper 独立评估 Energy 和 Grad，因此额外 args 和 kwargs 可以不同；PyG/DL wrapper
+使用成对路径，Energy 和 Grad 必须使用相同的调用参数。VASP、MACE 训练 loader、振动
+regular-batch wrapper，以及没有有效分块器的自定义 wrapper 会发出警告并以未分块方式运行。
+不支持的路径会请求保留名字 `vasp`、`mace_training`、`regular_batch`；它们目前不在预设表中。
+自定义 wrapper 声明 `_WRAPPER_TYPE`，自定义分块器类声明匹配的 `_SPLITTER_TYPE`。
+
+分块器类提供 `_SPLITTER_TYPE`、`cut(...)`、`push(output)`、`is_output_completed`、
+`take_output(dim=0)` 和 `reset()`。`cut` 返回 `(block_x, block_args, block_kwargs)` 三元组并准备输出列表；
+`push` 收集块输出，列表完整后由 `take_output` 一次性拼接，`reset` 在评估失败后恢复初始状态；
+`is_output_completed` 是普通实例属性，初始为 True。wrapper 分别为 energy 和 grad 创建独立的分块器实例。
+
+Python 调用者可使用 `BUCToolkit.utils.function_utils.make_block_wrapper`，签名为
+`make_block_wrapper(wrapper, splitter, grad_splitter=None, n_block=1, is_grad_func_contain_y=False)`。
+`BUCToolkit.utils.model_wrappers.splitters.get_splitter(name, file_path=None)` 用于获取预设分块器类，
+或从文件加载指定名称的类。`make_block_wrapper` 对 `_WRAPPER_TYPE='pyg'` 或
+`is_grad_func_contain_y=True` 选择成对子类，否则选择独立评估子类。y 依赖 Grad 要求
+Energy 和 Grad 使用相同调用参数；高级 API 集成固定传入 `False`。
 
 ## 高级 API 参数
 
@@ -292,16 +350,22 @@ low-level `Frequency` 计算器接受 `method`、可选 `block_size`、有限差
 
 `PyGDataLoader` 和 `DglGraphLoader` 接受 `data` 映射、`batch_size`、
 `device`、`shuffle`、`is_train` 和可选 `data_names`。
-`ISFSPyGDataLoader` 接受成对的 `dataIS`/`dataFS`、`batch_size`、`device` 和
-可选 `data_names`；MACE loader 使用相同的数据划分并适配模型专用对象。
+`ImageDataLoader` 接受 `{'data': [ImageData, ...]}`，检查条目类型并每次
+产出一个镜像集；`ISFSPyGDataLoader` 仅为旧版成对数据保留。
 
 `Postprocessing.MDTrajectory` 接受二进制轨迹路径、`indices` 和 `is_copy`，
-并提供列名、原子序数、质量、帧/镜像选择和堆叠操作。
+按文件中的 header/data 分段独立读取每个 segment，并提供各段的 header、
+列、原子序数、质量、帧/镜像选择和堆叠操作。
 `BlueMoonCalculator` 接受轨迹，并可选择镜像顺序、collective-variable
-数值或列、帧范围、温度和 Fixman 权重。
+数值或列、帧范围、温度和 Fixman 权重；`integral_weights` 从轨迹列读取或
+显式传入，不再推断积分规则。自由能路径由平均力的 L2 勒让德拟合和勒让德
+解析积分重建；`BlueMoonResult.make_fep(fit_order=-1)` 返回解析路径
+Callable，`BlueMoonResult.free_energy(n_points=50)` 返回均匀 CV 网格上的
+`(cv_grid, free_energy)`。
 `ConstraintWorkCalculator` 可选择 CV 数值/列、温度、帧范围、stride、积分
 规则、力符号和共同协议容差。`VibrationalSpectrumCalculator` 接受轨迹和
-`sample_spacing_fs`，计算时可指定速度列、帧范围、窗口和归一化选项。参见
+`sample_spacing_fs`，计算时可指定速度列、帧范围、窗口和归一化选项。每个
+计算器按文件顺序返回结果列表，每个独立的轨迹 segment 对应一个结果。参见
 [后处理示例](examples-zh.md#postprocessing)。
 
 ## 进一步参考

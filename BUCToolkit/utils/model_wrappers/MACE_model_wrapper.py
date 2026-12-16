@@ -406,6 +406,8 @@ class MACEWrapper(nn.Module):
 class MACEModelWrapper(_BaseWrapper):
     """Expose :class:`MACEWrapper` through the Energy/Grad calculator protocol."""
 
+    _WRAPPER_TYPE = 'pyg'
+
     def __init__(self, model: MACEWrapper) -> None:
         super().__init__(model)
         self.X = None

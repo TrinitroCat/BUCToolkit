@@ -371,6 +371,18 @@ buctoolkit --test fast     # 短步数 smoke 检查, 只检查代码通过性
   自定义 wrapper 必须继承 `_BaseWrapper`。模型文件仍与 wrapper 分离，必要时继续由
   `MODEL_FILE` 和 `MODEL_NAME` 指定。
 
+`N_BATCH_BLOCK` 设置单次内层模型调用评估的最大结构数；`<= 0` 关闭分块。
+`pyg`、`pyg_multi` 和 MACE 推理使用成对 `pyg` 路径，逐块同时评估 Energy 和 Grad，
+因为此类模型推理会同时产出能量和力。自定义 wrapper 使用 `SPLITTER` 和
+`GRAD_SPLITTER`（`basic`、`pyg` 或 `custom`；`auto` 表示未设置自定义分块器）；`custom` 通过
+`SPLITTER_FILE`/`SPLITTER_NAME` 和 `GRAD_SPLITTER_FILE`/`GRAD_SPLITTER_NAME`
+加载代码。通用 wrapper 独立评估 Energy 和 Grad，因此额外 args 和 kwargs 可以不同；
+PyG/DL wrapper 使用成对路径，Energy 和 Grad 必须使用相同调用参数。VASP、MACE 训练 loader、
+振动 regular-batch wrapper，以及没有有效分块器的自定义 wrapper 会发出警告并继续以未分块方式运行。
+这些路径分别请求保留名字 `vasp`、`mace_training`、`regular_batch`；它们目前不在预设表中。
+自定义 wrapper 声明 `_WRAPPER_TYPE`，自定义分块器类声明匹配的 `_SPLITTER_TYPE`；
+不匹配按无效自定义分块器处理并警告跳过。
+
 `DATA_READER_KWARGS` 传给 `DATA_PATH`（以及训练验证集）的结构读取器。
 `FSDATA_READER_KWARGS` 和 `DISP_DATA_READER_KWARGS` 分别独立配置
 `FSDATA_PATH` 和 `DISPDATA_PATH` 的读取器，不会继承 `DATA_READER_KWARGS`。
@@ -441,6 +453,13 @@ START: !!int 0          # 0: 从头开始；1: 从 LOAD_CHK_FILE_PATH 加载检�
 VERBOSE: !!int 1        # 日志输出的详细程度
 DEVICE: !!str cpu       # 任务运行的设备
 BATCH_SIZE: !!int 1     # 计算时输入数据的批大小
+N_BATCH_BLOCK: !!int -1  # 单次模型评估块的最大结构数；<= 0 关闭分块
+SPLITTER: !!str auto     # 自定义 wrapper 的 func 分块器：auto、basic、pyg 或 custom
+GRAD_SPLITTER: !!str auto  # 自定义 wrapper 的 grad 分块器：auto、basic、pyg 或 custom
+###SPLITTER_FILE: null   # 自定义 func 分块器源码文件；仅用于 SPLITTER=custom
+###SPLITTER_NAME: null   # 自定义 func 分块器名称；仅用于 SPLITTER=custom
+###GRAD_SPLITTER_FILE: null  # 自定义 grad 分块器源码文件；仅用于 GRAD_SPLITTER=custom
+###GRAD_SPLITTER_NAME: null  # 自定义 grad 分块器名称；仅用于 GRAD_SPLITTER=custom
 
 # I/O 配置
 LOAD_CHK_FILE_PATH: !!str your/model/checkpoint/file/path
@@ -456,6 +475,9 @@ SAVE_PREDICTIONS: !!bool true  # 仅用于预测。是否将预测结果输出�
 ###DATA_NAME_SELECTOR: !!str ".*$"  # 用于选择数据名称的正则表达式，仅加载匹配的名称
 ###FSDATA_PATH: !!str your/final/state/data/path  # 用于需要初态和终态的计算，如 CI‑NEB
 ###FSDATA_READER_KWARGS: {}     # 仅用于 FSDATA_PATH 的结构读取器关键字参数
+###IMAGES_DATA_PATH_LIST: !!null null  # CMD 的 batch 路径列表；每个 entry 是一个镜像集/batch；与 FSDATA_PATH 互斥
+###IMAGES_DATA_READER_KWARGS: {}       # 每个 IMAGES_DATA_PATH_LIST entry 的结构读取器关键字参数
+###IMAGES_WEIGHTS: !!null null         # 平铺权重复用于所有 batch，或嵌套列表每个 batch 一组
 ###DISPDATA_PATH: !!str your/displacement/data/path  # 用于需要初始方向猜测的计算，如 DIMER/KRYLOV/KRYDYN 过渡态搜索
 ###DISP_DATA_READER_KWARGS: {}  # 仅用于 DISPDATA_PATH 的结构读取器关键字参数
 ###VAL_SET_PATH: !!str your/validation/set/path  # 训练时需要的验证集路径
@@ -518,6 +540,8 @@ RELAXATION:
   LINESEARCH_THRES: !!float 0.02  # 仅当 LINESEARCH = 'exact' 时有效，精确线搜索阈值
   LINESEARCH_FACTOR: !!float 0.5  # "Backtrack" 时的收缩因子
   REQUIRE_GRAD: !!bool False  # 是否在计算过程中启用自动梯度
+  DUMP_QUANTITIES: null  # null 使用引擎默认值 (Energy, X, Force)
+  LOG_QUANTITIES: null   # null 使用引擎默认值 (Energy, E_diff, F_eps, X, X_grad)
 
 # 过渡态搜索
 TRANSITION_STATE:
@@ -529,16 +553,8 @@ TRANSITION_STATE:
   F_THRES: !!float 5.e-2    # 最大力阈值
   MAXITER_TRANS: !!int 300  # 平移步最大迭代次数
   DX: !!float 1.e-2         # 有限差分计算 Hessian‑向量积的步长
-  DUMP_QUANTITIES:  # 写入优化器 dump 的量
-    - !!str Energy
-    - !!str X
-    - !!str Force
-  LOG_QUANTITIES:   # 由 logger 打印的量
-    - !!str Energy
-    - !!str E_diff
-    - !!str F_eps
-    - !!str X
-    - !!str X_grad
+  DUMP_QUANTITIES: null  # null 使用引擎默认值 (Energy, X, Force)
+  LOG_QUANTITIES: null   # null 使用引擎默认值 (Energy, E_diff, F_eps, X, X_grad)
   REQUIRE_GRAD: !!bool False  # 是否在计算过程中启用自动梯度
   # 仅 DIMER
   CURVATURE_THRES: !!float -0.1  # 旋转收敛的曲率阈值
@@ -562,7 +578,7 @@ VIBRATION:
 # NEB 过渡态
 NEB:
   ALGO: !!str 'CI-NEB'   # 选项：CI-NEB
-  N_IMAGES: !!int 7      # CI‑NEB 的镜像数
+  N_IMAGES: !!int 7      # CI-NEB 的中间镜像数；镜像集共 N_IMAGES + 2 个结构
   SPRING_CONST: 5.0      # NEB 弹簧常数
   OPTIMIZER: !!str FIRE  # CI‑NEB 优化器，目前仅支持 FIRE
   #OPTIMIZER_CONFIGS: 可选，优化器的其他参数
@@ -571,6 +587,8 @@ NEB:
   F_THRESHOLD: !!float 0.05   # 同上
   MAXITER: !!int 20           # 同上
   REQUIRE_GRAD: !!bool False  # 同上
+  DUMP_QUANTITIES: null  # null 使用引擎默认值 (Energy, X, Force)
+  LOG_QUANTITIES: null   # null 使用引擎默认值 (Energy, E_diff, F_eps, X, X_grad)
 
 # 分子动力学
 MD:
@@ -583,10 +601,13 @@ MD:
   MAX_STEP: !!int 100  # 总时间（fs）= TIME_STEP * MAX_STEP
   T_INIT: !!float 298.15  # 初始温度（K）。对于 NVE 系综，仅用于按玻尔兹曼分布生成随机初始速度
   OUTPUT_COORDS_PER_STEP: !!int 1  # 控制输出原子坐标的频率。若 verbose=3，还会输出原子速度
+  DUMP_QUANTITIES: null     # 写入轨迹的量；null 使用引擎默认值（MD: Energy, X, V, Force；CMD 另含 Fc 及启用的 Fixman G/w）
+  LOG_QUANTITIES: null      # 由 logger 打印的量；null 使用引擎默认值
   MOVE_TO_CENTER_FREQ: !!int 20   # 每多少步将原子平移到质心并将整体速度置零
   # 以下设置仅对 Constrained MD 生效  <<<
   CONSTR_MD_SCHEME: !!str BLUE_MOON  # 仅 CMD：BLUE_MOON 或 SLOW_GROWTH. 对SLOW_GROWTH, 若不设置约束值函数, 则为普通约束MD.
-  N_IMAGES: !!int 3         # BLUE_MOON 插值镜像数；SLOW_GROWTH 为并行副本数（单条轨迹设为 1）
+  N_IMAGES: !!int 3         # 由镜像生成器消费的镜像数；SLOW_GROWTH 并行副本数。IMAGES_DATA_PATH_LIST 存在时忽略
+  IMAGE_INTERP_METHOD: !!str gaussian_legendre  # BLUE_MOON 布点方式：linear、gaussian_legendre、gauss_hermite、gauss_laguerre、lobatto、chebyshev
   CONSTR_THRESHOLD: !!float 1.e-5  # 约束收敛限, 单位与具体约束的广义坐标相同.
   REQUIRE_FIXMAN: !!str auto  # `auto` 意为 `BLUE_MOON` 设为 True, `SLOW_GROWTH` 设为False. 可手动设置 True/False.
   # 可选：约束
@@ -607,6 +628,8 @@ MC:
   T_SCHEME_PARAM: !!float 0.  # 温度更新控制参数，详见 `BatchMC.MetropolisMC.MMC`
   OUTPUT_COORDS_PER_STEP: !!int 1  # 同 MD 中说明
   MOVE_TO_CENTER_FREQ: !!int 20    # 同 MD 中说明
+  DUMP_QUANTITIES: null  # null 使用引擎默认值 (Energy, X)
+  LOG_QUANTITIES: null   # null 使用引擎默认值 (Energy, delta_E, is_accept, temperature, X)
 
 # 模型配置
 MODEL_TYPE: !!str pyg  # pyg、pyg_multi、mace、vasp 或 custom
@@ -760,6 +783,21 @@ VASP `structure` plugin 提供的真实能量和力，不读取 OUTCAR，也不�
 应返回数学意义上的梯度，而不是物理意义上的力。由此，解析函数、机器学习势函数和外部电子结构
 计算程序可以复用同一组经过优化的底层算法。
 
+对于 Python 包调用者，`BUCToolkit.utils.function_utils.make_block_wrapper` 使用两个
+分块器实例包装普通 wrapper：一个组装 func/Energy 输出，另一个组装 Grad 输出。
+PyG wrapper 和 y 依赖 Grad 契约使用成对子类，在同一块循环中评估 Energy 和 Grad，
+并缓存整批梯度；通用 wrapper 使用独立子类，Energy 和 Grad 分别接收自己的 args 和 kwargs。
+`is_grad_func_contain_y` 要求 Energy 和 Grad 使用相同调用参数；高级 API 集成固定传入 `False`。
+分块器类提供 `_SPLITTER_TYPE`、`cut(...)`、
+`push(output)`、`is_output_completed`、`take_output(dim=0)` 和 `reset()`。`cut` 返回 `(block_x, block_args, block_kwargs)` 三元组并准备输出列表；
+`push` 收集每个块输出；列表完整后由 `take_output` 一次性拼接输出，`reset` 在评估失败后恢复初始状态。
+`make_block_wrapper` 在构造时检查 wrapper 的 `_WRAPPER_TYPE` 与分块器的
+`_SPLITTER_TYPE` 是否匹配，然后创建独立的 energy/grad 分块器实例。`PygSplitter` 按图的
+`batch`/`ptr` 原子分组切分扁平化后的 `X`，blocked wrapper 再将组装后的梯度恢复为调用方的
+`X` 形状。`get_splitter(name, file_path=None)` 在 `file_path`
+为 `None` 时返回预设分块器类，否则从文件加载指定名称的类。自定义 wrapper 声明 `_WRAPPER_TYPE`，自定义分块器类声明匹配的
+`_SPLITTER_TYPE`。
+
 ### 高度可定制的算法
 
 所有方法/算法均采用面向对象的模块化设计。它们拥有 `_Base*` 抽象基类，实现了高度优化的主循环流程，
@@ -868,28 +906,73 @@ runner = bt.BatchMD.ConstrNVT(
 runner.run(...)   # 见 `作为 Python 包使用` 一节
 
 ```
-所有的约束函数都通过约束的质量加权雅可比矩阵(形状：(n_constr, n_atoms * n_dim))QR分解的方法同时并行求解，
-而不是逐约束串行循环迭代。
-* 对（余）切丛上的向量（如速度、梯度），通过 **切空间投影** 来保持约束:
+所有约束函数都通过对质量加权约束雅可比矩阵（形状：`(n_constraint, n_atom * n_dim)`）做薄 QR 分解来并行求解，
+而不是逐约束串行循环迭代。对每个样本，将坐标展平为 `x`，约束写为 `S(x) = q(t)`，并记 `J = dS/dx`。
 
-$$ Q R = J_{\rm constraints}^T M^{-1/2}; Q = [Q_1, Q_2]  $$
-
-$$
-P = M^{-1/2} Q_2 Q_2^T M^{1/2} = M^{-1/2} (I - Q_1 Q_1^T) M^{1/2}
-$$
-$$
-v = P \tilde{v}
-$$
-* 对约束流形上的点（如原子坐标）通过牛顿迭代进行**拉回映射**:
+* 对（余）切丛上的向量（如速度、梯度），通过**切空间投影**来保持约束：
 
 $$
-y^{(i)} = S(X^{(i-1)})
-$$
-$$
-X^{(i)} = X^{(i-1)} - M^{-1/2} Q R^{-T} y^{(i)}
+M^{-1/2} J^T = Q R, \qquad
+P = I - M^{-1/2} Q Q^T M^{1/2}, \qquad
+v = P \tilde{v},
 $$
 
-直到约束误差收敛。这一牛顿迭代格式具有二次收敛速度。
+其中 `Q^T Q = I`，故 `J P v = 0`。当约束目标随时间变化时，流形本身在移动，
+投影速度还需要叠加法向分量：
+
+$$
+v = P \tilde{v} + M^{-1/2} Q R^{-T} \dot{q}(t), \qquad J v = \dot{q}(t).
+$$
+
+* 对约束流形上的点（如原子坐标），通过**固定参考法空间基的牛顿迭代**进行拉回映射。
+设 `X_ref` 为参考构型，`t*` 为本次约束的时间。由基
+
+$$
+M^{-1/2} J(X_{\mathrm{ref}})^T = Q_{\mathrm{ref}} R_{\mathrm{ref}},
+\qquad B = M^{-1/2} Q_{\mathrm{ref}},
+$$
+
+将修正限制在仿射集以确保约束力正交于速度
+
+$$
+X(\mu) = \tilde{X} + B \mu, \qquad S(X(\mu)) = q(t_*)
+$$
+
+未知量只有 `n_constraint` 维乘子 `mu`。对该降维方程的牛顿迭代为
+
+$$
+A^{(k)} = J(X^{(k)}) B, \qquad r^{(k)} = S(X^{(k)}) - q(t_*), \qquad
+\mu^{(k+1)} = \mu^{(k)} - \alpha_k \left( A^{(k)} \right)^{-1} r^{(k)},
+$$
+
+初值取 `mu = 0`。`'newton'` 取 `alpha_k = 1`，`'damped'` 则通过回溯减小 `alpha_k`，
+直到最大绝对残差下降。当 `J(X*) B` 非奇异且初值足够接近时，
+对光滑约束牛顿法具有局部二次收敛速度。修正量 `dX = B mu` 在质量度量下与参考构型的
+切空间正交，即对任意满足 `J(X_ref) u = 0` 的 `u` 都有 `u^T M dX = 0`；它所代表的约束力
+
+$$
+F_c \propto M\, dX = J(X_{\mathrm{ref}})^T R_{\mathrm{ref}}^{-1} \mu
+$$
+
+在欧氏意义下沿流形法向，故对任意满足 `J v = 0` 的速度都有 `F_c · v = 0`：
+约束力不做功，该步保持能量守恒。
+
+#### 约束测地线（Christoffel）求解器
+
+除交替使用投影与拉回映射外，也可以直接积分约束流形的测地线方程：
+
+$$
+\frac{dV}{dt} = -\Gamma(V, V) + M^{-1} F_{\mathrm{tan}},
+\qquad
+\Gamma(V, V) = M^{-1/2} Q R^{-T} \left[ (V \cdot \nabla) J \right] V,
+$$
+
+其中 `F_tan` 为切空间投影后的物理力，`(V · ∇)J` 是约束雅可比沿速度的方向导数，
+通过批量 Hessian-向量积求得。运动方程用隐式中点格式离散，并用 Woodbury 恒等式
+把 `n_atom * n_dim` 阶牛顿矩阵的求解降为 `n_constraint` 阶小块的求解，
+使分解代价随约束数而非 `3 N_atom` 增长。速度更新施加松弛因子 `omega <= 1`。
+
+该求解器以独立入口 `BaseConstr.christoffel_solver` 提供。
 
 注意：复杂约束函数的自动微分求解可能计算代价较高。
 

@@ -361,6 +361,67 @@ class _BaseMD(BaseMotion):
         for i, ee in enumerate(elem_list):
             self.logger.info(f'Structure {i:>5d}: {ee}')
 
+    def _init_check_y_grad(
+            self,
+            func: Callable,
+            X: th.Tensor,
+            grad_func: Callable,
+            func_args: Tuple,
+            func_kwargs: Dict,
+            grad_func_args: Tuple,
+            grad_func_kwargs: Dict,
+            is_grad_func_contain_y: bool,
+            require_grad: bool,
+            atom_masks: th.Tensor,
+            batch_indices: List[int] | Tuple[int, ...] | th.Tensor | None,
+    ) -> StdContainer:
+        """Evaluate and validate the initial optimizer state, and initialize the StdContainer `self.s`.
+
+        Args:
+            func: Device-prepared objective callable.
+            X: Normalized coordinates on the optimizer device.
+            grad_func: Normalized gradient callable.
+            func_args: Positional objective arguments.
+            func_kwargs: Keyword objective arguments.
+            grad_func_args: Positional gradient arguments.
+            grad_func_kwargs: Keyword gradient arguments.
+            is_grad_func_contain_y: Whether the gradient callable receives the
+                objective value.
+            require_grad: Whether objective evaluation requires autograd.
+            atom_masks: Canonical movable-coordinate mask with the shape of X.
+            batch_indices: Irregular per-structure atom counts, or ``None``.
+
+        Returns:
+            Live state containing the checked coordinates, energy, gradient,
+            and force.
+        """
+        with th.set_grad_enabled(require_grad):
+            X.requires_grad_(require_grad)
+            Energy = func(X, *func_args, **func_kwargs)  # Note: func must return th.Tensor(n_batch, )
+            if batch_indices is not None:
+                if len(Energy) != len(batch_indices):  # check batch number of output
+                    raise RuntimeError(
+                        f'batch number of `func` output ({len(Energy)}) '
+                        f'does not match the input `batch_indices` ({len(batch_indices)}).'
+                    )
+
+            if is_grad_func_contain_y:
+                Forces = - grad_func(X, Energy, *grad_func_args, **grad_func_kwargs) * atom_masks
+            else:
+                Forces = - grad_func(X, *grad_func_args, **grad_func_kwargs) * atom_masks
+            Forces = Forces.contiguous()
+            if Forces.shape != X.shape:
+                raise RuntimeError(f"Forces shape ({Forces.shape}) does not match input ({X.shape}).")
+
+        # wrap into StdContainer
+        return StdContainer(
+            X=X,
+            Force=Forces,
+            Energy=Energy,
+            Ek=th.zeros_like(Energy),
+            temperature=th.zeros_like(Energy),
+        )
+
     def initialize(
             self,
             func: Any | nn.Module,
@@ -369,9 +430,9 @@ class _BaseMD(BaseMotion):
             masses: th.Tensor,
             V_init: th.Tensor | None = None,
             grad_func: Any | nn.Module = None,
-            func_args: Sequence = tuple(),
+            func_args: tuple = tuple(),
             func_kwargs: Dict | None = None,
-            grad_func_args: Sequence = tuple(),
+            grad_func_args: tuple = tuple(),
             grad_func_kwargs: Dict | None = None,
             is_grad_func_contain_y: bool = True,
             require_grad: bool = False,
@@ -478,6 +539,107 @@ class _BaseMD(BaseMotion):
                 self.dumper.close()
             else:
                 self.dumper.truncate()
+
+    def _validate_run_state(
+            self,
+            s,
+            masses: th.Tensor,
+            atom_masks: th.Tensor,
+            batch_indices: list[int] | tuple[int, ...] | th.Tensor | np.ndarray | None,
+    ) -> None:
+        """Validate the MD state once before the main loop.
+
+        Args:
+            s: state container holding ``X``, ``V``, ``Force``, ``Energy``,
+                ``Ek``, and ``temperature``.
+            masses: per-element masses with the shape of ``s.X``.
+            atom_masks: selective-dynamics mask with the shape of ``s.X``.
+            batch_indices: irregular-batch split sizes, or ``None``.
+
+        Returns:
+            None.
+
+        Raises:
+            RuntimeError: if a state tensor violates the device, dtype, shape,
+                or contiguity contract.  The message lists every violation so
+                the model/inputs can be fixed in one pass.
+
+        Note:
+            The main loop only mutates these tensors through a few controlled
+            hooks; one validation here keeps the hot loop free of checks and
+            also protects the eager path from implicit dtype promotion or hard
+            to read low-level error stacks.
+        """
+        issues: list[str] = []
+        X = s.X
+        if not th.is_tensor(X):
+            raise RuntimeError(f'`s.X` is not a torch.Tensor (got {type(X).__name__}).')
+        device = X.device
+        dtype = X.dtype
+        if not X.is_floating_point():
+            issues.append(f'`s.X.dtype` is {dtype}; expected a floating-point dtype.')
+
+        def check(
+                name: str,
+                tensor: th.Tensor,
+                shape: tuple[int, ...] | None = None,
+                contiguous: bool = False,
+        ) -> None:
+            """Append a friendly violation for one state tensor."""
+            if not th.is_tensor(tensor):
+                issues.append(f'`{name}` is not a torch.Tensor (got {type(tensor).__name__}).')
+                return
+            if tensor.device != device:
+                issues.append(f'`{name}.device` is {tensor.device}; expected {device} (same as `s.X`).')
+            if tensor.dtype != dtype:
+                issues.append(f'`{name}.dtype` is {tensor.dtype}; expected {dtype} (same as `s.X`).')
+            if shape is not None and tuple(tensor.shape) != tuple(shape):
+                issues.append(f'`{name}.shape` is {tuple(tensor.shape)}; expected {tuple(shape)}.')
+            if contiguous and not tensor.is_contiguous():
+                issues.append(f'`{name}` is not contiguous; the integrator updates it in place.')
+
+        state_shape = tuple(X.shape)
+        check('s.V', s.V, state_shape, True)
+        check('s.Force', s.Force, state_shape, True)
+        check('masses', masses, state_shape, True)
+        check('atom_masks', atom_masks, state_shape, True)
+
+        n_batch = X.shape[0] if batch_indices is None else len(batch_indices)
+        check('s.Energy', s.Energy, (n_batch,))
+        check('s.Ek', s.Ek, (n_batch,))
+        check('s.temperature', s.temperature, (n_batch,))
+
+        if batch_indices is None:
+            if X.shape[0] != s.Energy.shape[0]:
+                issues.append(
+                    f'`s.Energy` has {s.Energy.shape[0]} batches, but `s.X` has {X.shape[0]}.'
+                )
+        else:
+            try:
+                if len(batch_indices) != s.Energy.shape[0]:
+                    issues.append(
+                        f'`batch_indices` has {len(batch_indices)} entries, but `s.Energy` has '
+                        f'{s.Energy.shape[0]} batches.'
+                    )
+                if sum(int(_b) for _b in batch_indices) != X.shape[1]:
+                    issues.append(
+                        f'`sum(batch_indices)` is {sum(int(_b) for _b in batch_indices)}, but '
+                        f'`s.X.shape[1]` is {X.shape[1]}.'
+                    )
+                if any(int(_b) <= 0 for _b in batch_indices):
+                    issues.append('`batch_indices` must contain positive atom counts.')
+            except (TypeError, ValueError):
+                issues.append('`batch_indices` must be a sequence of positive integers.')
+
+        if issues:
+            raise RuntimeError(
+                'Invalid MD state before the main loop:\n  - '
+                + '\n  - '.join(issues)
+                + '\nThe integrator expects `s.X`, `s.V`, `s.Force`, `masses`, and '
+                  '`atom_masks` to share the same device, dtype, shape, and contiguous '
+                  'layout; `s.Energy`, `s.Ek`, and `s.temperature` must share the batch '
+                  'dimension and dtype. Convert the model output or the inputs accordingly.'
+            )
 
     def __run_on_cuda(
             self,
@@ -682,30 +844,21 @@ class _BaseMD(BaseMotion):
             atom_masks = atom_masks.contiguous()
             t_step = time.perf_counter()
             t_main_loop = time.perf_counter()
-            with th.set_grad_enabled(require_grad):
-                X.requires_grad_(require_grad)
-                Energy = func(X, *func_args, **func_kwargs)  # Note: func must return th.Tensor(n_batch, )
-                if batch_indices is not None:
-                    if len(Energy) != len(batch_indices):  # check batch number of output
-                        raise RuntimeError(
-                            f'batch number of `func` output ({len(Energy)}) does not match the input `batch_indices` ({len(batch_indices)}'
-                        )
-
-                if is_grad_func_contain_y:
-                    Forces = - grad_func_(X, Energy, *grad_func_args, **grad_func_kwargs) * atom_masks
-                else:
-                    Forces = - grad_func_(X, *grad_func_args, **grad_func_kwargs) * atom_masks
-                Forces = Forces.contiguous()
-
-            # wrap into StdContainer
-            s = StdContainer(
-                X=X,
-                V=V,
-                Force=Forces,
-                Energy=Energy,
-                Ek=th.zeros_like(Energy),
-                temperature=th.zeros_like(Energy),
+            s = self._init_check_y_grad(
+                func,
+                X,
+                grad_func_,
+                func_args,
+                func_kwargs,
+                grad_func_args,
+                grad_func_kwargs,
+                is_grad_func_contain_y,
+                require_grad,
+                atom_masks,
+                batch_indices
             )
+            self.s = s
+            s.V = V
             self.set_registered_var_values(s)
 
             # dynamic dump buffers
@@ -744,6 +897,8 @@ class _BaseMD(BaseMotion):
                 s.temperature.copy_(_t_tmp)
             self.Ek_T_graph = Ek_T_graph
             self.Ek = s.Ek
+            # Validate the complete state contract once, before the hot loop.
+            self._validate_run_state(s, masses, atom_masks, batch_indices)
             # preload a graph of mass center
             if is_fix_mass_center:
                 mass_center_graph = th.cuda.CUDAGraph()
@@ -1078,31 +1233,24 @@ class _BaseMD(BaseMotion):
             masses = masses.contiguous()
             atom_masks = atom_masks.contiguous()
 
-            with th.set_grad_enabled(require_grad):
-                X.requires_grad_(require_grad)
-                Energy = func(X, *func_args, **func_kwargs)  # Note: func must return th.Tensor(n_batch, )
-                if batch_indices is not None:
-                    if len(Energy) != len(batch_indices):  # check batch number of output
-                        raise RuntimeError(
-                            f'batch number of `func` output ({len(Energy)}) does not match the input `batch_indices` ({len(batch_indices)}'
-                        )
-
-                if is_grad_func_contain_y:
-                    Forces = - grad_func_(X, Energy, *grad_func_args, **grad_func_kwargs) * atom_masks
-                else:
-                    Forces = - grad_func_(X, *grad_func_args, **grad_func_kwargs) * atom_masks
-                Forces = Forces.contiguous()
-
-            # wrap into StdContainer
-            s = StdContainer(
-                X=X,
-                V=V,
-                Force=Forces,
-                Energy=Energy,
-                Ek=th.zeros_like(Energy),
-                temperature=th.zeros_like(Energy),
+            s = self._init_check_y_grad(
+                func,
+                X,
+                grad_func_,
+                func_args,
+                func_kwargs,
+                grad_func_args,
+                grad_func_kwargs,
+                is_grad_func_contain_y,
+                require_grad,
+                atom_masks,
+                batch_indices
             )
+            self.s = s
+            s.V = V
             self.set_registered_var_values(s)
+            # Validate the complete state contract once, before the hot loop.
+            self._validate_run_state(s, masses, atom_masks, batch_indices)
 
             # dynamic dump buffers
             dump_names = self.get_dump_vars()

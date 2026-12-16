@@ -61,6 +61,11 @@ class StructureOptimization(_BaseAPI):
           N_MIN: int = 5
           MASS: float = 20.0
 
+          DUMP_QUANTITIES: tuple/list of str or null, quantities written to the optimizer dump.
+            If omitted or null, defaults to ('Energy', 'X', 'Force').
+          LOG_QUANTITIES: tuple/list of str or null, quantities printed by the logger.
+            If omitted or null, defaults to ('Energy', 'E_diff', 'F_eps', 'X', 'X_grad').
+
         # For transition state tasks:
         TRANSITION_STATE:
             ALGO: Literal[DIMER, KRYLOV, KRYDYN], the transition-state algorithm.
@@ -79,10 +84,10 @@ class StructureOptimization(_BaseAPI):
             F_THRES: float, threshold of max Force (eV/Ang). Default: 5e-2.
             MAXITER_TRANS: int, the maximum iteration numbers of translation steps. Default: 300.
             DX: float, the step length of finite difference for Hessian-vector products. Default: 1.e-2.
-            DUMP_QUANTITIES: tuple/list of str, quantities written to the optimizer dump.
-                Default: ('Energy', 'X', 'Force').
-            LOG_QUANTITIES: tuple/list of str, quantities printed by the logger.
-                Default: ('Energy', 'E_diff', 'F_eps', 'X', 'X_grad').
+            DUMP_QUANTITIES: tuple/list of str or null, quantities written to the optimizer dump.
+                If omitted or null, defaults to ('Energy', 'X', 'Force').
+            LOG_QUANTITIES: tuple/list of str or null, quantities printed by the logger.
+                If omitted or null, defaults to ('Energy', 'E_diff', 'F_eps', 'X', 'X_grad').
             REQUIRE_GRAD: bool, if True, autograd will be turned on for the energy
                 function. Default: False.
 
@@ -132,126 +137,13 @@ class StructureOptimization(_BaseAPI):
         self._has_load_data = False
         self._data_loader = None
 
-        __optimiser_dict = {
-            'CG': CG, 'BFGS': QN, 'FIRE': FIRE,
-            'DIMER': Dimer, 'KRYLOV': KrylovNewton, 'KRYDYN': KrylovDynamics
-        }
-        if self.RELAXATION is not None:
-            if self.TRANSITION_STATE is not None:
-                self.logger.warning(
-                    '** WARNING: Both `RELAXATION` and `TRANSITION_STATE` were set. Hence, `TRANSITION_STATE` will be ignored. **'
-                )
-                self.TRANSITION_STATE = None
-            if self.RELAXATION['ALGO'] == 'BFGS':
-                _iterschem = 'BFGS'
-                iterschem = 'iter_scheme'
-            elif self.RELAXATION['ALGO'] == 'MIX':
-                _iterschem = self.RELAXATION.get('ITER_SCHEME', 'PR+')
-                iterschem = 'iterschem_CG'  # iter_scheme QN was automatically set to 'BFGS'
-            elif self.RELAXATION['ALGO'] == 'CG':
-                _iterschem = self.RELAXATION.get('ITER_SCHEME', 'PR+')
-                iterschem = 'iter_scheme'
-            else:
-                _iterschem = 'FIRE'
-                iterschem = 'iter_scheme'
-            self.Stru_Opt = __optimiser_dict[self.RELAXATION['ALGO']]
-            # judge whether ALGO is minimization algo.
-            self.require_grad = self.RELAXATION.get('REQUIRE_GRAD', False)
-            if self.RELAXATION['ALGO'] not in {'CG', 'BFGS', 'FIRE'}:
-                self.logger.error(f'{self.RELAXATION['ALGO']} is NOT RELAXATION ALGORITHM!!!')
-                raise ValueError(f'{self.RELAXATION['ALGO']} is NOT RELAXATION ALGORITHM!!!')
-            if self.RELAXATION['ALGO'] != 'FIRE':
-                self.Stru_Opt_config = {iterschem: _iterschem,
-                                        'E_threshold': float(self.RELAXATION.get('E_THRES', 1.e-4)),
-                                        'F_threshold': float(self.RELAXATION.get('F_THRES', 0.05)),
-                                        'maxiter': int(self.RELAXATION.get('MAXITER', 300)),
-                                        'linesearch': self.RELAXATION.get('LINESEARCH', 'Backtrack'),
-                                        'linesearch_maxiter': int(self.RELAXATION.get('LINESEARCH_MAXITER', 10)),
-                                        'linesearch_thres': float(self.RELAXATION.get('LINESEARCH_THRES', 0.05)),
-                                        'linesearch_factor': float(self.RELAXATION.get('LINESEARCH_FACTOR', 0.6)),
-                                        'use_bb': bool(self.RELAXATION.get('USE_BB', True)),
-                                        'steplength': float(self.RELAXATION.get('STEPLENGTH', 0.5)),
-                                        'device': self.DEVICE,
-                                        'verbose': self.VERBOSE}
-            else:
-                self.Stru_Opt_config = {'E_threshold': float(self.RELAXATION.get('E_THRES', 1.e-4)),
-                                        'F_threshold': float(self.RELAXATION.get('F_THRES', 0.05)),
-                                        'maxiter': int(self.RELAXATION.get('MAXITER', 300)),
-                                        'steplength': float(self.RELAXATION.get('STEPLENGTH', 0.5)),
-                                        'alpha': float(self.RELAXATION.get('ALPHA', 0.1)),
-                                        'alpha_fac': float(self.RELAXATION.get('ALPHA_FAC', 0.99)),
-                                        'fac_inc': float(self.RELAXATION.get('FAC_INC', 1.1)),
-                                        'fac_dec': float(self.RELAXATION.get('FAC_DEC', 0.5)),
-                                        'N_min': int(self.RELAXATION.get('N_MIN', 5)),
-                                        'mass': float(self.RELAXATION.get('MASS', 20)),
-                                        'device': self.DEVICE,
-                                        'verbose': self.VERBOSE}
-        elif self.TRANSITION_STATE is not None:
-            self.Stru_Opt = __optimiser_dict[self.TRANSITION_STATE['ALGO']]
-            self.require_grad = self.TRANSITION_STATE.get('REQUIRE_GRAD', False)
-            self.x_diff_attr = self.TRANSITION_STATE.get('X_DIFF_ATTR', 'x_dimer')
-            if self.TRANSITION_STATE['ALGO'] == 'DIMER':
-                self.Stru_Opt_config = {
-                    'E_threshold': self.TRANSITION_STATE.get('E_THRES', 1.e-4),
-                    'Torque_thres': self.TRANSITION_STATE.get('TORQ_THRES', 1e-2),
-                    'Curvature_thres': self.TRANSITION_STATE.get('CURVATURE_THRES', -0.1),
-                    'F_threshold': self.TRANSITION_STATE.get('F_THRES', 0.05),
-                    'maxiter_trans': int(self.TRANSITION_STATE.get('MAXITER_TRANS', 300)),
-                    'maxiter_rot': int(self.TRANSITION_STATE.get('MAXITER_ROT', 10)),
-                    'max_steplength': self.TRANSITION_STATE.get('MAX_STEPLENGTH', 0.5),
-                    'dx': self.TRANSITION_STATE.get('DX', 1.e-2),
-                    'device': self.DEVICE,
-                    'verbose': self.VERBOSE,
-                    'dump_quantities': self.TRANSITION_STATE.get('DUMP_QUANTITIES', ('Energy', 'X', 'Force')),
-                    'log_quantities': self.TRANSITION_STATE.get('LOG_QUANTITIES', ('Energy', 'E_diff', 'F_eps', 'X', 'X_grad')),
-                }
-
-            elif self.TRANSITION_STATE['ALGO'] == 'KRYLOV':
-                # KrylovNewton hardcodes its iteration scheme in `__init__`.
-                self.Stru_Opt_config = {
-                    'E_threshold': float(self.TRANSITION_STATE.get('E_THRES', 1.e-3)),
-                    'Torque_thres': float(self.TRANSITION_STATE.get('TORQ_THRES', 1.e-2)),
-                    'Eigen_thres': float(self.TRANSITION_STATE.get('EIGEN_THRES', 1.e-2)),
-                    'F_threshold': float(self.TRANSITION_STATE.get('F_THRES', 0.05)),
-                    'maxiter_trans': int(self.TRANSITION_STATE.get('MAXITER_TRANS', 300)),
-                    'maxiter_eig': int(self.TRANSITION_STATE.get('MAXITER_EIG', 10)),
-                    'steplength': float(self.TRANSITION_STATE.get('STEPLENGTH', 0.5)),
-                    'steplength_sheme': 'trust_region',  # This method is the fully tested, others are experimental
-                    'dx': float(self.TRANSITION_STATE.get('DX', 1.e-2)),
-                    'device': self.DEVICE,
-                    'verbose': self.VERBOSE,
-                    'morse_index': int(self.TRANSITION_STATE.get('MORSE_INDEX', 1)),
-                    'neg_spectra_cutoff': float(self.TRANSITION_STATE.get('NEG_SPECTRA_CUTOFF', 1.e-2)),
-                    'pos_spectra_cutoff': float(self.TRANSITION_STATE.get('POS_SPECTRA_CUTOFF', 1.e-2)),
-                    'dump_quantities': self.TRANSITION_STATE.get('DUMP_QUANTITIES', ('Energy', 'X', 'Force')),
-                    'log_quantities': self.TRANSITION_STATE.get('LOG_QUANTITIES', ('Energy', 'E_diff', 'F_eps', 'X', 'X_grad')),
-                }
-
-            elif self.TRANSITION_STATE['ALGO'] == 'KRYDYN':
-                # KrylovDynamics hardcodes its iteration scheme in `__init__`.
-                self.Stru_Opt_config = {
-                    'E_threshold': float(self.TRANSITION_STATE.get('E_THRES', 1.e-3)),
-                    'Torque_thres': float(self.TRANSITION_STATE.get('TORQ_THRES', 1.e-2)),
-                    'Eigen_thres': float(self.TRANSITION_STATE.get('EIGEN_THRES', 1.e-2)),
-                    'F_threshold': float(self.TRANSITION_STATE.get('F_THRES', 0.05)),
-                    'maxiter_trans': int(self.TRANSITION_STATE.get('MAXITER_TRANS', 300)),
-                    'maxiter_eig': int(self.TRANSITION_STATE.get('MAXITER_EIG', 10)),
-                    'steplength': float(self.TRANSITION_STATE.get('STEPLENGTH', 0.5)),
-                    'dx': float(self.TRANSITION_STATE.get('DX', 1.e-2)),
-                    'device': self.DEVICE,
-                    'verbose': self.VERBOSE,
-                    'morse_index': int(self.TRANSITION_STATE.get('MORSE_INDEX', 1)),
-                    'neg_spectra_cutoff': float(self.TRANSITION_STATE.get('NEG_SPECTRA_CUTOFF', 1.e-2)),
-                    'pos_spectra_cutoff': float(self.TRANSITION_STATE.get('POS_SPECTRA_CUTOFF', 1.e-2)),
-                    'dump_quantities': self.TRANSITION_STATE.get('DUMP_QUANTITIES', ('Energy', 'X', 'Force')),
-                    'log_quantities': self.TRANSITION_STATE.get('LOG_QUANTITIES', ('Energy', 'E_diff', 'F_eps', 'X', 'X_grad')),
-                }
-
         if (self.RELAXATION is None) and (self.TRANSITION_STATE is None):
             self.logger.error('** ERROR: Both `RELAXATION` and `TRANSITION_STATE` were NOT set. NO TASK HERE, BYE!!! **')
             raise RuntimeError('** ERROR: Both `RELAXATION` and `TRANSITION_STATE` were NOT set. NO TASK HERE, BYE!!! **')
-        if self.SAVE_PREDICTIONS:
-            self.Stru_Opt_config['output_file'] = self.PREDICTIONS_SAVE_FILE
+        self.Stru_Opt = None
+        self.Stru_Opt_config: Dict[str, Any] | None = None
+        self.require_grad = False
+        self.x_diff_attr = 'x_dimer'
 
     def set_dimer_init_direction(self, directions: th.Tensor):
         """
@@ -293,6 +185,143 @@ class StructureOptimization(_BaseAPI):
         """
         # check logger
         if not has_any_handler(self.logger): self.logger.addHandler(self.log_handler)
+        # select and validate the optimizer for this mode before model loading
+        if mode not in {'minimize', 'ts'}:
+            raise ValueError(f'Invalid mode value. It should be "minimize" or "ts", but got {mode}')
+        if (mode == 'minimize') and self.RELAXATION is None:
+            self.logger.error('** ERROR: `mode` is "minimize" but the configs `RELAXATION` is None! NO TASK HERE, BYE!!! **')
+            raise RuntimeError('** ERROR: `mode` is "minimize" but the configs `RELAXATION` is None! NO TASK HERE, BYE!!! **')
+        elif (mode == 'ts') and self.TRANSITION_STATE is None:
+            self.logger.error('** ERROR: `mode` is "ts" but the configs `TRANSITION_STATE` is None! NO TASK HERE, BYE!!! **')
+            raise RuntimeError('** ERROR: `mode` is "ts" but the configs `TRANSITION_STATE` is None! NO TASK HERE, BYE!!! **')
+        if mode == 'minimize':
+            section_name = 'RELAXATION'
+            section = self.RELAXATION
+            optimizer_classes = {'CG': CG, 'BFGS': QN, 'FIRE': FIRE}
+        else:
+            section_name = 'TRANSITION_STATE'
+            section = self.TRANSITION_STATE
+            optimizer_classes = {'DIMER': Dimer, 'KRYLOV': KrylovNewton, 'KRYDYN': KrylovDynamics}
+        raw_algo = section.get('ALGO', None)
+        if not isinstance(raw_algo, str):
+            raise TypeError(
+                f'`{section_name}.ALGO` must be a string, but got {type(raw_algo)}.'
+            )
+        algo = raw_algo.upper()
+        if algo not in optimizer_classes:
+            available = ', '.join(optimizer_classes.keys())
+            raise ValueError(
+                f'`{section_name}.ALGO` must be one of {available}, but got {raw_algo!r}.'
+            )
+        optimizer_class = optimizer_classes[algo]
+        require_grad = section.get('REQUIRE_GRAD', False)
+        if mode == 'minimize':
+            if algo == 'FIRE':
+                optimizer_config = {
+                    'E_threshold': float(section.get('E_THRES', 1.e-4)),
+                    'F_threshold': float(section.get('F_THRES', 0.05)),
+                    'maxiter': int(section.get('MAXITER', 300)),
+                    'steplength': float(section.get('STEPLENGTH', 0.5)),
+                    'alpha': float(section.get('ALPHA', 0.1)),
+                    'alpha_fac': float(section.get('ALPHA_FAC', 0.99)),
+                    'fac_inc': float(section.get('FAC_INC', 1.1)),
+                    'fac_dec': float(section.get('FAC_DEC', 0.5)),
+                    'N_min': int(section.get('N_MIN', 5)),
+                    'mass': float(section.get('MASS', 20)),
+                    'device': self.DEVICE,
+                    'verbose': self.VERBOSE,
+                }
+            else:
+                if algo == 'BFGS':
+                    iter_scheme = 'BFGS'
+                else:
+                    iter_scheme = section.get('ITER_SCHEME', 'PR+')
+                optimizer_config = {
+                    'iter_scheme': iter_scheme,
+                    'E_threshold': float(section.get('E_THRES', 1.e-4)),
+                    'F_threshold': float(section.get('F_THRES', 0.05)),
+                    'maxiter': int(section.get('MAXITER', 300)),
+                    'linesearch': section.get('LINESEARCH', 'Backtrack'),
+                    'linesearch_maxiter': int(section.get('LINESEARCH_MAXITER', 10)),
+                    'linesearch_thres': float(section.get('LINESEARCH_THRES', 0.05)),
+                    'linesearch_factor': float(section.get('LINESEARCH_FACTOR', 0.6)),
+                    'use_bb': bool(section.get('USE_BB', True)),
+                    'steplength': float(section.get('STEPLENGTH', 0.5)),
+                    'device': self.DEVICE,
+                    'verbose': self.VERBOSE,
+                }
+        else:
+            x_diff_attr = section.get('X_DIFF_ATTR', 'x_dimer')
+            if x_diff_attr is None:
+                x_diff_attr = 'x_dimer'
+            if not isinstance(x_diff_attr, str):
+                raise TypeError(
+                    f'`TRANSITION_STATE.X_DIFF_ATTR` must be a string, but got {type(x_diff_attr)}.'
+                )
+            if len(x_diff_attr.strip()) == 0:
+                raise ValueError('`TRANSITION_STATE.X_DIFF_ATTR` must be a non-empty string.')
+            self.x_diff_attr = x_diff_attr
+            if algo == 'DIMER':
+                optimizer_config = {
+                    'E_threshold': section.get('E_THRES', 1.e-4),
+                    'Torque_thres': section.get('TORQ_THRES', 1e-2),
+                    'Curvature_thres': section.get('CURVATURE_THRES', -0.1),
+                    'F_threshold': section.get('F_THRES', 0.05),
+                    'maxiter_trans': int(section.get('MAXITER_TRANS', 300)),
+                    'maxiter_rot': int(section.get('MAXITER_ROT', 10)),
+                    'max_steplength': section.get('MAX_STEPLENGTH', 0.5),
+                    'dx': section.get('DX', 1.e-2),
+                    'device': self.DEVICE,
+                    'verbose': self.VERBOSE,
+                }
+            elif algo == 'KRYLOV':
+                # KrylovNewton hardcodes its iteration scheme in `__init__`.
+                optimizer_config = {
+                    'E_threshold': float(section.get('E_THRES', 1.e-3)),
+                    'Torque_thres': float(section.get('TORQ_THRES', 1.e-2)),
+                    'Eigen_thres': float(section.get('EIGEN_THRES', 1.e-2)),
+                    'F_threshold': float(section.get('F_THRES', 0.05)),
+                    'maxiter_trans': int(section.get('MAXITER_TRANS', 300)),
+                    'maxiter_eig': int(section.get('MAXITER_EIG', 10)),
+                    'steplength': float(section.get('STEPLENGTH', 0.5)),
+                    'steplength_sheme': 'trust_region',  # This method is the fully tested, others are experimental
+                    'dx': float(section.get('DX', 1.e-2)),
+                    'device': self.DEVICE,
+                    'verbose': self.VERBOSE,
+                    'morse_index': int(section.get('MORSE_INDEX', 1)),
+                    'neg_spectra_cutoff': float(section.get('NEG_SPECTRA_CUTOFF', 1.e-2)),
+                    'pos_spectra_cutoff': float(section.get('POS_SPECTRA_CUTOFF', 1.e-2)),
+                }
+            else:
+                # KrylovDynamics hardcodes its iteration scheme in `__init__`.
+                optimizer_config = {
+                    'E_threshold': float(section.get('E_THRES', 1.e-3)),
+                    'Torque_thres': float(section.get('TORQ_THRES', 1.e-2)),
+                    'Eigen_thres': float(section.get('EIGEN_THRES', 1.e-2)),
+                    'F_threshold': float(section.get('F_THRES', 0.05)),
+                    'maxiter_trans': int(section.get('MAXITER_TRANS', 300)),
+                    'maxiter_eig': int(section.get('MAXITER_EIG', 10)),
+                    'steplength': float(section.get('STEPLENGTH', 0.5)),
+                    'dx': float(section.get('DX', 1.e-2)),
+                    'device': self.DEVICE,
+                    'verbose': self.VERBOSE,
+                    'morse_index': int(section.get('MORSE_INDEX', 1)),
+                    'neg_spectra_cutoff': float(section.get('NEG_SPECTRA_CUTOFF', 1.e-2)),
+                    'pos_spectra_cutoff': float(section.get('POS_SPECTRA_CUTOFF', 1.e-2)),
+                }
+        dump_quantities = section.get('DUMP_QUANTITIES')
+        if dump_quantities is None:
+            dump_quantities = ('Energy', 'X', 'Force')
+        log_quantities = section.get('LOG_QUANTITIES')
+        if log_quantities is None:
+            log_quantities = ('Energy', 'E_diff', 'F_eps', 'X', 'X_grad')
+        optimizer_config['dump_quantities'] = dump_quantities
+        optimizer_config['log_quantities'] = log_quantities
+        if self.SAVE_PREDICTIONS:
+            optimizer_config['output_file'] = self.PREDICTIONS_SAVE_FILE
+        self.Stru_Opt = optimizer_class
+        self.Stru_Opt_config = optimizer_config
+        self.require_grad = require_grad
         # check vars
         if (self.START == 'resume') or (self.START == 1) or (self.START == 2):
             _chk_hyperparam, _chk_model_param, _chk_train_state = self._load_chk()
@@ -314,14 +343,6 @@ class StructureOptimization(_BaseAPI):
                 _model.load_state_dict(self.param, self.is_strict, self.is_assign)
         else:
             raise ValueError('Invalid START value. It should be "from_scratch" / 0 or "resume" / 1 ')
-        if mode not in {'minimize', 'ts'}:
-            raise ValueError(f'Invalid mode value. It should be "minimize" or "ts", but got {mode}')
-        if (mode == 'minimize') and self.RELAXATION is None:
-            self.logger.error('** ERROR: `mode` is "minimize" but the configs `RELAXATION` is None! NO TASK HERE, BYE!!! **')
-            raise RuntimeError('** ERROR: `mode` is "minimize" but the configs `RELAXATION` is None! NO TASK HERE, BYE!!! **')
-        elif (mode == 'ts') and self.TRANSITION_STATE is None:
-            self.logger.error('** ERROR: `mode` is "ts" but the configs `TRANSITION_STATE` is None! NO TASK HERE, BYE!!! **')
-            raise RuntimeError('** ERROR: `mode` is "ts" but the configs `TRANSITION_STATE` is None! NO TASK HERE, BYE!!! **')
         # model vars
         _model = _model.to(self.DEVICE)
 
@@ -337,7 +358,8 @@ class StructureOptimization(_BaseAPI):
         # I/O
         try:
             if self.VERBOSE > 0:
-                self.logout_task_information(_model, mode, self.Stru_Opt_config, self.n_samp, checkpoint_hyperparam=_chk_hyperparam, model_hyperparam=hyperparam)
+                logout_mode = 'TS' if mode == 'ts' else 'OPT'
+                self.logout_task_information(_model, logout_mode, optimizer_config, self.n_samp, checkpoint_hyperparam=_chk_hyperparam, model_hyperparam=hyperparam)
 
             time_tol = time.perf_counter()
             _model.eval()
@@ -417,7 +439,7 @@ class StructureOptimization(_BaseAPI):
                 update_batch_rot = None
                 raise NotImplementedError
 
-            optimizer = self.Stru_Opt(**self.Stru_Opt_config)
+            optimizer = optimizer_class(**optimizer_config)
             if self.SAVE_PREDICTIONS:
                 optimizer._HOLD_DUMPER = True
                 optimizer.dumper.reset_args(
@@ -509,7 +531,7 @@ class StructureOptimization(_BaseAPI):
                                 grad_func_args=(val_data,),
                                 is_grad_func_contain_y=False,
                                 output_grad=True,
-                                require_grad = self.require_grad,
+                                require_grad=require_grad,
                                 batch_indices=batch_indx,
                                 fixed_atom_tensor=fixed_mask,
                             )
@@ -529,7 +551,7 @@ class StructureOptimization(_BaseAPI):
                                 grad_func_args=(val_data,),
                                 is_grad_func_contain_y=False,
                                 output_grad=True,
-                                require_grad=self.require_grad,
+                                require_grad=require_grad,
                                 batch_indices=batch_indx,
                                 fixed_atom_tensor=fixed_mask,
                                 # There is an arg of `extra_krylov_dim` for Krylov based method,

@@ -26,10 +26,14 @@ from BUCToolkit.BatchGenerate.coords_interp import direction_for_finite_diff
 from BUCToolkit.cli.print_logo import generate_display_art
 import BUCToolkit.api as api
 from BUCToolkit.api.DataLoaders import (
+    ImageDataLoader,
     PyGDataLoader,
-    ISFSPyGDataLoader,
     MACEDataLoader,
+    make_blue_moon_points,
+    make_neb_points,
+    make_slow_growth_images,
 )
+from BUCToolkit.cli._custom_images import assemble_custom_batches
 import BUCToolkit.Preprocessing.load_files as load_files
 from BUCToolkit.cli.convert_data import main_convert
 from BUCToolkit.cli._config import (
@@ -236,6 +240,28 @@ def parse_center_input_file(
                 '`BATCH_SIZE` must be the integer 1 for constrained molecular '
                 f'dynamics, but got {batch_size!r}.'
             )
+        constr_file = md_config.get('CONSTRAINTS_FILE', config.get('CONSTRAINTS_FILE', None))
+        constr_name = md_config.get('CONSTRAINTS_FUNC', config.get('CONSTRAINTS_FUNC', None))
+        if 'CONSTRAINTS_FILE' in config or 'CONSTRAINTS_FUNC' in config:
+            warnings.warn(
+                "Top-level `CONSTRAINTS_FILE` and `CONSTRAINTS_FUNC` are deprecated; "
+                "place them under `MD`.",
+                FutureWarning,
+                stacklevel=2,
+            )
+        if constr_file is None:
+            raise ValueError(f"`CONSTRAINTS_FILE` must be specified.")
+        if constr_name is None:
+            raise ValueError(f"`CONSTRAINTS_FUNC` must be specified.")
+        constr_func = load_model(constr_file, constr_name)
+        constr_val_name = md_config.get('CONSTRAINTS_VAL_FUNC', None)
+        constr_val = (
+            load_model(constr_file, constr_val_name)
+            if constr_val_name is not None else None
+        )
+    else:
+        constr_func = None
+        constr_val = None
 
     model_type = str(config.get('MODEL_TYPE', 'pyg')).lower()
 
@@ -261,7 +287,44 @@ def parse_center_input_file(
     data_type = config.get('DATA_TYPE', 'POSCAR').upper()
     data_path = config.get('DATA_PATH', '')
     data_selector = config.get('DATA_NAME_SELECTOR', None)
-    if data_path == '': raise ValueError(f'`DATA_PATH` is not defined.')
+    images_data_path_list = config.get('IMAGES_DATA_PATH_LIST', None)
+    images_data_reader_kwargs = config.get('IMAGES_DATA_READER_KWARGS', None)
+    if images_data_reader_kwargs is None:
+        images_data_reader_kwargs = {}
+    images_weights = config.get('IMAGES_WEIGHTS', None)
+    custom_images = images_data_path_list is not None
+    if custom_images:
+        if task_type != 'CMD':
+            raise ValueError(
+                '`IMAGES_DATA_PATH_LIST` is available only for TASK `CMD`.'
+            )
+        if not isinstance(images_data_path_list, (list, tuple)) or len(images_data_path_list) == 0:
+            raise ValueError(
+                '`IMAGES_DATA_PATH_LIST` must be a non-empty list of paths.'
+            )
+        if any(not isinstance(path, str) for path in images_data_path_list):
+            raise TypeError('Every `IMAGES_DATA_PATH_LIST` entry must be a string.')
+        if (
+                config.get('FSDATA_PATH') is not None
+                or config.get('FSDATA_READER_KWARGS') is not None
+        ):
+            raise ValueError(
+                '`IMAGES_DATA_PATH_LIST` is mutually exclusive with '
+                '`FSDATA_PATH`/`FSDATA_READER_KWARGS`.'
+            )
+        if not isinstance(images_data_reader_kwargs, dict):
+            raise TypeError('`IMAGES_DATA_READER_KWARGS` must be a mapping.')
+        if images_weights is not None and not isinstance(images_weights, (list, tuple)):
+            raise TypeError(
+                '`IMAGES_WEIGHTS` must be a flat list of weights or a nested '
+                'list with one weight list per batch.'
+            )
+    else:
+        if data_path == '': raise ValueError(f'`DATA_PATH` is not defined.')
+        if images_weights is not None:
+            raise ValueError(
+                '`IMAGES_WEIGHTS` requires `IMAGES_DATA_PATH_LIST`.'
+            )
     data_reader_kwargs = config.get('DATA_READER_KWARGS')
     if data_reader_kwargs is None and 'DATA_LOADER_KWARGS' in config:
         data_reader_kwargs = config['DATA_LOADER_KWARGS']
@@ -288,11 +351,45 @@ def parse_center_input_file(
         raise TypeError('`DISP_DATA_READER_KWARGS` must be a mapping.')
     if not isinstance(data_loader_kwargs, dict):
         raise TypeError('`DATA_LOADER_KWARGS` must be a mapping.')
-    source_data: bt.Structures = load_data(data_type, data_path, data_reader_kwargs)
-    selected_indices = _selected_sample_indices(source_data, data_selector)
-    data = source_data[selected_indices]
+    if custom_images:
+        source_data = None
+        selected_indices = None
+        data = None
+    else:
+        source_data: bt.Structures = load_data(data_type, data_path, data_reader_kwargs)
+        selected_indices = _selected_sample_indices(source_data, data_selector)
+        data = source_data[selected_indices]
     is_shuffle = config.get('IS_SHUFFLE', False)
-    if task_type == 'TRAIN':
+    if custom_images:
+        converter = bt.preprocessing.CreateLoadableData(verbose=1)
+
+        def _read_custom_batch(path):
+            loaded = load_data(data_type, path, images_data_reader_kwargs)
+            return converter.to_pyg_loader(loaded, labels=None)['data']
+
+        run_data = assemble_custom_batches(
+            images_data_path_list,
+            _read_custom_batch,
+            images_weights,
+        )
+        dataset_args = (run_data,)
+        if cmd_scheme == 'BLUE_MOON' and images_weights is None:
+            warnings.warn(
+                'BLUE_MOON custom images were provided without '
+                '`IMAGES_WEIGHTS`; postprocessing must be given the weights '
+                'explicitly.',
+                RuntimeWarning,
+                stacklevel=2,
+            )
+        configured_n_images = md_config.get('N_IMAGES', None)
+        if configured_n_images is not None:
+            warnings.warn(
+                '`N_IMAGES` is ignored for `IMAGES_DATA_PATH_LIST`; each batch '
+                'uses the structures actually read from its path.',
+                RuntimeWarning,
+                stacklevel=2,
+            )
+    elif task_type == 'TRAIN':
         # handle the validation set data
         val_set_path = config.get('VAL_SET_PATH', None)
         validation_ratio = config.get('VAL_SPLIT_RATIO', None)
@@ -317,20 +414,17 @@ def parse_center_input_file(
             raise ValueError(f"THERE IS NO VALIDATION DATA SPECIFIED. TRAINING MAY BE MEANINGLESS.")
 
         converter = bt.preprocessing.CreateLoadableData(verbose=1)
+        # Keep PyG structures here.  For MACE training, MACEDataLoader converts
+        # them to AtomicData lazily in its bounded prefetch thread; eagerly
+        # calling `to_mace_loader` here would materialize every COO neighbor
+        # list before the loader can apply backpressure.  The resolved
+        # MODEL_CONFIG is injected into `_data_loader_configs` by
+        # `_BaseAPI._build_model_wrapper`.
         train_data = converter.to_pyg_loader(data)
         valid_data = converter.to_pyg_loader(val_data)
-        if model_type == 'mace':
-            adapter = bt.utils.model_wrappers.MACEDataAdapter(
-                atomic_numbers=config['MODEL_CONFIG']['atomic_numbers'],
-                r_max=config['MODEL_CONFIG']['r_max'],
-                heads=config['MODEL_CONFIG'].get('heads'),
-                default_head=config['MODEL_CONFIG'].get('default_head'),
-            )
-            train_data = converter.to_mace_loader(data, adapter)
-            valid_data = converter.to_mace_loader(val_data, adapter)
         dataset_args = (train_data, valid_data)
 
-    elif task_type == 'NEB' or (task_type == 'CMD' and cmd_scheme == 'BLUE_MOON'):
+    elif task_type == 'NEB':
         if is_shuffle:
             raise ValueError(f"`IS_SHUFFLE` must be false for paired task `{task_type}`.")
         # handle the final state configuration data
@@ -343,52 +437,90 @@ def parse_center_input_file(
         _validate_paired_structures(source_data, fs_data, 'FSDATA_PATH')
         fs_data = fs_data[selected_indices]
         converter = bt.preprocessing.CreateLoadableData(verbose=1)
-        run_data = converter.to_isfs_pyg_loader(data, fs_data)
+        is_data_list = converter.to_pyg_loader(data, labels=None)['data']
+        fs_data_list = converter.to_pyg_loader(fs_data, labels=None)['data']
+        n_intermediate = config.get('NEB', {}).get('N_IMAGES', 1)
+        run_data = make_neb_points(
+            is_data_list,
+            fs_data_list,
+            n_intermediate,
+        )
+        dataset_args = (run_data,)
+
+    elif task_type == 'CMD' and cmd_scheme == 'BLUE_MOON':
+        if is_shuffle:
+            raise ValueError(f"`IS_SHUFFLE` must be false for paired task `{task_type}`.")
+        fs_data_path = config.get('FSDATA_PATH', None)
+        if fs_data_path is None:
+            raise ValueError(
+                f"`FSDATA_PATH` is not defined. For BLUE_MOON CMD, you must "
+                "specify the final-state-configuration data path by `FSDATA_PATH`."
+            )
+        fs_data = load_data(data_type, fs_data_path, fs_data_reader_kwargs)
+        _validate_paired_structures(source_data, fs_data, 'FSDATA_PATH')
+        fs_data = fs_data[selected_indices]
+        converter = bt.preprocessing.CreateLoadableData(verbose=1)
+        is_data_list = converter.to_pyg_loader(data, labels=None)['data']
+        fs_data_list = converter.to_pyg_loader(fs_data, labels=None)['data']
+        n_images = md_config.get('N_IMAGES', 1)
+        method = md_config.get('IMAGE_INTERP_METHOD', 'gaussian_legendre')
+        run_data = make_blue_moon_points(
+            is_data_list,
+            fs_data_list,
+            constr_func,
+            n_points=n_images,
+            method=method,
+        )
         dataset_args = (run_data,)
 
     elif task_type == 'CMD':
         converter = bt.preprocessing.CreateLoadableData(verbose=1)
-        run_data = converter.to_pyg_loader(data, labels=None)
+        is_data_list = converter.to_pyg_loader(data, labels=None)['data']
+        n_images = md_config.get('N_IMAGES', 1)
+        run_data = make_slow_growth_images(is_data_list, n_images=n_images)
         dataset_args = (run_data,)
 
-    elif task_type == 'TS':  # Need a dimer initial guess
-        # handle the final state configuration data
-        disp_data_path = config.get('DISPDATA_PATH', None)
-        displace_flag = config.get('TRANSITION_STATE', None)
-        if displace_flag is None:
+    elif task_type == 'TS':
+        # The direction source is DISPDATA_PATH, else the IS/FS midpoint from
+        # FSDATA_PATH. Both are attached to the attribute named by X_DIFF_ATTR.
+        transition_state = config.get('TRANSITION_STATE', None)
+        if transition_state is None:
             raise ValueError(
                 f"Transition state search is required but input arguments not provided. "
                 f"Please set `TRANSITION_STATE` section in the config file. "
             )
-        else:
-            displace_flag = displace_flag.get('X_DIFF_ATTR', None)
+        x_diff_attr = transition_state.get('X_DIFF_ATTR', 'x_dimer')
+        if x_diff_attr is None:
+            x_diff_attr = 'x_dimer'
+        if not isinstance(x_diff_attr, str):
+            raise TypeError(
+                f"`TRANSITION_STATE.X_DIFF_ATTR` must be a string, but got {type(x_diff_attr)}."
+            )
+        if len(x_diff_attr.strip()) == 0:
+            raise ValueError("`TRANSITION_STATE.X_DIFF_ATTR` must be a non-empty string.")
+        disp_data_path = config.get('DISPDATA_PATH', None)
 
         converter = bt.preprocessing.CreateLoadableData(verbose=1)
         is_data_list = converter.to_pyg_loader(data, labels=None)['data']
 
-        if displace_flag is not None:  # IF DISPDATA_PATH is given, canonically use data read from DISPDATA_PATH
-            if disp_data_path is not None:
-                disp_data = load_data(data_type, disp_data_path, disp_data_reader_kwargs)
-                _validate_paired_structures(source_data, disp_data, 'DISPDATA_PATH')
-                disp_data = disp_data[selected_indices]
+        if disp_data_path is not None:
+            disp_data = load_data(data_type, disp_data_path, disp_data_reader_kwargs)
+            _validate_paired_structures(source_data, disp_data, 'DISPDATA_PATH')
+            disp_data = disp_data[selected_indices]
+            for i, dat in enumerate(is_data_list):
+                disp_tensor = th.as_tensor(disp_data.Coords[i])
+                setattr(dat, x_diff_attr, disp_tensor)
+        else:
+            fs_data_path = config.get('FSDATA_PATH', None)
+            if fs_data_path is not None:
+                fs_data = load_data(data_type, fs_data_path, fs_data_reader_kwargs)
+                _validate_paired_structures(source_data, fs_data, 'FSDATA_PATH')
+                fs_data = fs_data[selected_indices]
+                # convert to displacement by interpolation
                 for i, dat in enumerate(is_data_list):
-                    disp_tensor = th.as_tensor(disp_data.Coords[i])
-                    setattr(dat, str(displace_flag), disp_tensor)
-            else:
-                fs_data_path = config.get('FSDATA_PATH', None)  # ELIF FSDATA_PATH, use interpolated middle point of is/fs conf.
-                if fs_data_path is not None:
-                    fs_data = load_data(data_type, fs_data_path, fs_data_reader_kwargs)
-                    _validate_paired_structures(source_data, fs_data, 'FSDATA_PATH')
-                    fs_data = fs_data[selected_indices]
-                    # convert to displacement by interpolation
-                    for i, dat in enumerate(is_data_list):
-                        disp_coo, diff = direction_for_finite_diff(dat.pos, fs_data.Coords[i], dat.fixed)
-                        setattr(dat, 'pos', disp_coo)
-                        setattr(dat, str(displace_flag), diff)
-                else:
-                    warnings.warn(f"`X_DIFF_ATTR` is set but no displacement is provided. `X_DIFF_ATTR` will be ignored.")
-                    for i, dat in enumerate(is_data_list):
-                        setattr(dat, str(displace_flag), None)
+                    disp_coo, diff = direction_for_finite_diff(dat.pos, fs_data.Coords[i], dat.fixed)
+                    setattr(dat, 'pos', disp_coo)
+                    setattr(dat, x_diff_attr, diff)
         run_data = {'data': is_data_list, 'labels': None}
         dataset_args = (run_data,)
 
@@ -406,8 +538,10 @@ def parse_center_input_file(
     if model_type == 'vasp':
         from BUCToolkit.api.DataLoaders import ExtProcDataLoader
         dataloader = ExtProcDataLoader
-    elif task_type == 'NEB' or (task_type == 'CMD' and cmd_scheme == 'BLUE_MOON'):
-        dataloader = ISFSPyGDataLoader
+    elif task_type == 'NEB':
+        dataloader = ImageDataLoader
+    elif task_type == 'CMD':
+        dataloader = ImageDataLoader
     elif model_type == 'mace' and task_type == 'TRAIN':
         dataloader = MACEDataLoader
     else:
@@ -423,34 +557,15 @@ def parse_center_input_file(
             **model_wrapper_config_override,
         }
     runner.set_dataset(*dataset_args, )  # type: ignore
-    if dataloader is ISFSPyGDataLoader:
+    if task_type in ('CMD', 'NEB'):
         dataloader_config = {}
-    elif task_type == 'CMD':
-        dataloader_config = {'shuffle': False}
     else:
         dataloader_config = {'shuffle': is_shuffle}
     runner.set_dataloader(dataloader, {**data_loader_kwargs, **dataloader_config})
     # set constraints function
     if task_type == 'CMD':
-        md_config = config.get('MD', {})
-        constr_file = md_config.get('CONSTRAINTS_FILE', config.get('CONSTRAINTS_FILE', None))
-        constr_name = md_config.get('CONSTRAINTS_FUNC', config.get('CONSTRAINTS_FUNC', None))
-        if 'CONSTRAINTS_FILE' in config or 'CONSTRAINTS_FUNC' in config:
-            warnings.warn(
-                "Top-level `CONSTRAINTS_FILE` and `CONSTRAINTS_FUNC` are deprecated; "
-                "place them under `MD`.",
-                FutureWarning,
-                stacklevel=2,
-            )
-        if constr_file is None:
-            raise ValueError(f"`CONSTRAINTS_FILE` must be specified.")
-        if constr_name is None:
-            raise ValueError(f"`CONSTRAINTS_FUNC` must be specified.")
-        constr_func = load_model(constr_file, constr_name)
         runner.set_constr_func(constr_func)
-        constr_val_name = md_config.get('CONSTRAINTS_VAL_FUNC', None)
-        if constr_val_name is not None:
-            constr_val = load_model(constr_file, constr_val_name)
+        if constr_val is not None:
             runner.set_constr_val(constr_val)
 
     return task_type, runner, udf_model

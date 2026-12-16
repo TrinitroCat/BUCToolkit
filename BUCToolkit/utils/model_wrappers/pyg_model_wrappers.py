@@ -7,10 +7,11 @@
 import torch as th
 from BUCToolkit.utils.function_utils import _BaseWrapper, compare_tensors
 from BUCToolkit.BatchStructures import Batch
-from BUCToolkit.utils._CheckModules import check_module
 
 
 class Model_Wrapper_pyg(_BaseWrapper):
+
+    _WRAPPER_TYPE = 'pyg'
 
     def __init__(self, model, pos_attr_name='pos',) -> None:
         """
@@ -28,8 +29,6 @@ class Model_Wrapper_pyg(_BaseWrapper):
         super().__init__(model)
         self.pos_attr_name = pos_attr_name
         self.X = None
-        #if check_module('torch_geometric') is None:
-        #    ImportError('The method is unavailable because the `torch-geometric` cannot be imported.')
         pass
 
     def Energy(self, X, graph):
@@ -91,8 +90,7 @@ class Model_Wrapper_regularBatch_pyg(_BaseWrapper):
 
     def __init__(self, model, **kwargs) -> None:
         super().__init__(model)
-        pyg_module = check_module('torch_geometric.data')
-        self.pygBatch = pyg_module.Batch if pyg_module is not None else Batch
+        self.pygBatch = Batch
         self.X = None
 
     def Energy(self, X: th.Tensor, graph: Batch):

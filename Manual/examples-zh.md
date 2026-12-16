@@ -69,6 +69,17 @@ buctoolkit -i ./md.yml
 buctoolkit
 ```
 
+可将模型评估限制为多个块：
+
+```yaml
+N_BATCH_BLOCK: 32
+SPLITTER: pyg
+GRAD_SPLITTER: pyg
+```
+
+`N_BATCH_BLOCK <= 0` 关闭分块。内置 wrapper 使用 `pyg` 分块器；这两个分块器字段
+仅对自定义 wrapper 生效。参见[模型分块评估](manual-zh.md#模型分块评估)。
+
 ## 加载与转换结构文件
 
 ```python
@@ -194,6 +205,11 @@ def constr_val(t: torch.Tensor, c0: torch.Tensor) -> torch.Tensor:
 其中 `c0` 会在每次 `initialize()` 时重新计算，并在该轨迹中保持不变。
 constr_val的返回值可以是任意的，并不要求在 `t=0` 时精确返回 `c0`。
 
+`constr_val` 的张量目标（或回调返回值）必须是二维的 `(n_batch, n_constraint)`；
+只写一行 `(1, n_constraint)` 时，该目标会广播到本批次的每个 image，因此上面的
+`reshape(1, 1)` 在 `N_IMAGES > 1` 时同样适用。一维目标（如 `reshape(1)`）会被
+拒绝，因为无法区分它表示"每个 image 一个值"还是"各约束共享一个值"。
+
 两个函数都必须对坐标可微。CLI 中省略 `MD.CONSTRAINTS_VAL_FUNC` 或设为
 `null`，即可保持初始约束值行为。
 
@@ -231,8 +247,8 @@ runner.run(MyModel)
 
 #### Blue-Moon 约束动力学
 
-Blue-Moon 将初态和终态配对，插值生成 `N_IMAGES` 个镜像，并使用
-`ISFSPyGDataLoader`：
+Blue-Moon 将初态和终态配对，由 `make_blue_moon_points` 生成 `N_IMAGES`
+个镜像，并使用 `ImageDataLoader`：
 
 ```yaml
 TASK: CMD
@@ -245,22 +261,33 @@ MD:
   ENSEMBLE: NVT
   CONSTR_MD_SCHEME: BLUE_MOON
   N_IMAGES: 8
+  IMAGE_INTERP_METHOD: gaussian_legendre
   CONSTRAINTS_FILE: ./constraints.py
   CONSTRAINTS_FUNC: constr_func
 ```
 
 ```python
 from BUCToolkit.api.ConstrainedMolecularDynamics import ConstrainedMolecularDynamics
-from BUCToolkit.api.DataLoaders import ISFSPyGDataLoader
+from BUCToolkit.api.DataLoaders import ImageDataLoader, make_blue_moon_points
 
 runner = ConstrainedMolecularDynamics('./cmd.yml')
 runner.set_constr_func(constr_func)
-runner.set_dataset({'dataIS': initial_data, 'dataFS': final_data})
-runner.set_dataloader(ISFSPyGDataLoader)
+images = make_blue_moon_points(
+    initial_data, final_data, constr_func,
+    n_points=8, method='gaussian_legendre',
+)
+runner.set_dataset(images)
+runner.set_dataloader(ImageDataLoader)
 runner.run(MyModel)
 ```
 
-初态和终态必须具有匹配的原子数及原子序数排列。
+初态和终态必须具有匹配的原子数及原子序数排列。生成的 `ImageData` 自带最终
+积分权重，CMD API 会把它写入轨迹的 `integral_weights` 列。若要显式给出镜像，
+CLI 使用 `IMAGES_DATA_PATH_LIST` + `IMAGES_WEIGHTS`，Python API 直接向
+`ImageDataLoader` 传入 `ImageData` 列表。CLI 的每个路径是一个镜像集/batch；
+`IMAGES_WEIGHTS` 可以是复用于所有 batch 的平铺列表，也可以是每个 batch 一组
+的嵌套列表；结构数/权重数或镜像数不一致的 batch 会警告并跳过。该路径忽略
+`N_IMAGES`，且与 `FSDATA_PATH` 互斥。
 
 ### 通过API运行振动频率(简谐)计算
 
@@ -280,11 +307,12 @@ runner.run(MyModel)
 
 ```python
 from BUCToolkit.api.NEB import ClimbingImageNudgedElasticBand
-from BUCToolkit.api.DataLoaders import ISFSPyGDataLoader
+from BUCToolkit.api.DataLoaders import ImageDataLoader, make_neb_points
 
 runner = ClimbingImageNudgedElasticBand('./neb.yml')
-runner.set_dataset({'dataIS': initial_data, 'dataFS': final_data})
-runner.set_dataloader(ISFSPyGDataLoader)
+images = make_neb_points(initial_data, final_data, n_intermediate=3)
+runner.set_dataset(images)
+runner.set_dataloader(ImageDataLoader)
 runner.run(MyModel)
 ```
 
@@ -302,8 +330,20 @@ runner.set_dimer_init_direction(X_diff)  # 可选；也可使用 X_DIFF_ATTR
 runner.run(MyModel, mode='ts')
 ```
 
-CLI 输入文件中，`DISPDATA_PATH` 使用 `DISP_DATA_READER_KWARGS` 读取；当它
-缺失时，`FSDATA_PATH` 使用 `FSDATA_READER_KWARGS` 读取。
+CLI 输入文件中，通过 `TASK: TS` 和 `TRANSITION_STATE.ALGO` 选择算法。初始
+方向优先取 `DISPDATA_PATH`；没有时取 `FSDATA_PATH` 插值得到的 IS/FS 中点
+方向；两者都没有时生成随机方向。从任一来源读入的方向都会挂到
+`TRANSITION_STATE.X_DIFF_ATTR` 指定的数据属性上（默认 `x_dimer`）。
+`DISPDATA_PATH` 使用 `DISP_DATA_READER_KWARGS` 读取，`FSDATA_PATH` 使用
+`FSDATA_READER_KWARGS` 读取。
+
+```yaml
+TASK: TS
+DATA_PATH: ./initial.bs
+DISPDATA_PATH: ./direction.bs
+TRANSITION_STATE:
+  ALGO: KRYLOV
+```
 
 ### 通过API运行 Metropolis 蒙特卡罗方法
 
@@ -476,13 +516,17 @@ from BUCToolkit.Postprocessing.vibrational_spectrum import VibrationalSpectrumCa
 trajectory = MDTrajectory('./cmd.bin', indices=-1, is_copy=True)
 print(trajectory.available_columns)
 
-free_energy = BlueMoonCalculator(trajectory).calculate(
+# CMD API 会将最终权重写入 `integral_weights` 列；若轨迹没有该列，
+# 需要显式传入 integral_weights=[...]。
+free_energies = BlueMoonCalculator(trajectory).calculate(
     cv_func=constr_func,
     temperature=298.15,
     use_fixman=False,
     image_order=None,
 )
-work = ConstraintWorkCalculator(trajectory).calculate(
+# 每个 BlueMoonResult 可给出解析路径和用于画图的均匀网格曲线。
+cv_grid, fep_values = free_energies[0].free_energy(n_points=50)
+works = ConstraintWorkCalculator(trajectory).calculate(
     cv_func=constr_func,
     temperature=298.15,
     start=0,
@@ -490,15 +534,17 @@ work = ConstraintWorkCalculator(trajectory).calculate(
     stride=1,
     integration='right',
 )
-spectrum = VibrationalSpectrumCalculator(
+spectra = VibrationalSpectrumCalculator(
     trajectory,
     sample_spacing_fs=10.,
 ).calculate()
 ```
 
-这些计算器可以使用轨迹中已保存的列，也可以使用用户提供的
-collective-variable 数值。帧范围使用 `start`、不包含 `stop` 的终点和正数
-`stride`；完整参数和返回值见源码 docstring。
+每个计算器都返回结果列表，按文件顺序为每个独立的轨迹 segment（batch）给出
+一个结果；即使文件只有一个 segment，也返回列表。这些计算器可以使用轨迹中
+已保存的列，也可以使用用户提供的 collective-variable 数值。帧范围使用
+`start`、不包含 `stop` 的终点和正数 `stride`；完整参数和返回值见源码
+docstring。
 
 ## Links
 

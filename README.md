@@ -386,6 +386,24 @@ The executable path keeps model loading and model adaptation separate:
   The custom wrapper must inherit `_BaseWrapper`. The model file remains
   separate and is still selected by `MODEL_FILE` and `MODEL_NAME` when needed.
 
+`N_BATCH_BLOCK` sets the maximum number of structures evaluated in one inner
+model call; values `<= 0` disable blocking. `pyg`, `pyg_multi`, and MACE
+inference use the paired `pyg` path, evaluating Energy and Grad together per
+block because model inference yields energy and forces together. Custom
+wrappers use the `SPLITTER` and `GRAD_SPLITTER` settings (`basic`, `pyg`, or
+`custom`; `auto` leaves a custom splitter unset);
+`custom` loads code through `SPLITTER_FILE`/`SPLITTER_NAME` and
+`GRAD_SPLITTER_FILE`/`GRAD_SPLITTER_NAME`. Generic wrappers evaluate Energy
+and Grad independently, so their extra args and kwargs may differ; PyG/DL
+wrappers use the paired path with the same Energy and Grad call arguments.
+VASP, the MACE training loader, the vibration regular-batch wrapper, and a
+custom wrapper without a valid splitter emit a warning and continue unblocked.
+Those paths request the reserved splitter names `vasp`, `mace_training`, and
+`regular_batch`, which are not registered as presets. Custom wrappers declare
+`_WRAPPER_TYPE`; custom splitter classes declare a matching `_SPLITTER_TYPE`.
+A mismatch is treated as an invalid custom splitter and is skipped with a
+warning.
+
 `DATA_READER_KWARGS` is passed to the structure reader for `DATA_PATH` (and the
 training validation set). `FSDATA_READER_KWARGS` and
 `DISP_DATA_READER_KWARGS` independently configure the readers for
@@ -462,6 +480,13 @@ START: !!int 0          # 0: from scratch; 1: load checkpoint from LOAD_CHK_FILE
 VERBOSE: !!int 1        # verbosity level for log output
 DEVICE: !!str cpu       # the device on which the task would run
 BATCH_SIZE: !!int 1     # the batch size of input data during calculation
+N_BATCH_BLOCK: !!int -1  # maximum structures per model-evaluation block; <= 0 disables blocking
+SPLITTER: !!str auto     # custom-wrapper func splitter: auto, basic, pyg, or custom
+GRAD_SPLITTER: !!str auto  # custom-wrapper grad splitter: auto, basic, pyg, or custom
+###SPLITTER_FILE: null   # custom func splitter source file; only for SPLITTER=custom
+###SPLITTER_NAME: null   # custom func splitter name; only for SPLITTER=custom
+###GRAD_SPLITTER_FILE: null  # custom grad splitter source file; only for GRAD_SPLITTER=custom
+###GRAD_SPLITTER_NAME: null  # custom grad splitter name; only for GRAD_SPLITTER=custom
 
 # I/O configs
 LOAD_CHK_FILE_PATH: !!str your/model/checkpoint/file/path
@@ -477,6 +502,9 @@ SAVE_PREDICTIONS: !!bool true  # only for predictions. Whether output prediction
 ###DATA_NAME_SELECTOR: !!str ".*$"  # regular express to select data names. Only matched name will be finally load.
 ###FSDATA_PATH: !!str your/final/state/data/path  # used for calc. requiring both initial and final states, e.g., CI-NEB
 ###FSDATA_READER_KWARGS: {}     # keyword arguments for the structure reader of FSDATA_PATH only.
+###IMAGES_DATA_PATH_LIST: !!null null  # CMD batch paths; each entry is one image set/batch; mutually exclusive with FSDATA_PATH
+###IMAGES_DATA_READER_KWARGS: {}       # reader kwargs for every IMAGES_DATA_PATH_LIST entry
+###IMAGES_WEIGHTS: !!null null         # flat weights reused for every batch, or nested one list per batch
 ###DISPDATA_PATH: !!str your/displacement/data/path  # used for calc. requiring initial guess of a direction, e.g., DIMER/KRYLOV/KRYDYN transition-state searches
 ###DISP_DATA_READER_KWARGS: {}  # keyword arguments for the structure reader of DISPDATA_PATH only.
 ###VAL_SET_PATH: !!str your/validation/set/path  # used for training that requires validation data
@@ -545,6 +573,8 @@ RELAXATION:
   LINESEARCH_THRES: !!float 0.02  # only for LINESEARCH = 'exact', threshold of exact line search.
   LINESEARCH_FACTOR: !!float 0.5  # Shrinkage factor for "Backtrack".
   REQUIRE_GRAD: !!bool False  # whether to toggle on auto-gradient during calculation.
+  DUMP_QUANTITIES: null  # null uses engine defaults (Energy, X, Force)
+  LOG_QUANTITIES: null   # null uses engine defaults (Energy, E_diff, F_eps, X, X_grad)
 
 # transition state
 TRANSITION_STATE:
@@ -556,16 +586,8 @@ TRANSITION_STATE:
   F_THRES: !!float 5.e-2    # see above
   MAXITER_TRANS: !!int 300  # maximum iteration number of translation steps
   DX: !!float 1.e-2         # length for finite difference to calc. Hessian-vector prod.
-  DUMP_QUANTITIES:  # quantities written to the optimizer dump
-    - !!str Energy
-    - !!str X
-    - !!str Force
-  LOG_QUANTITIES:   # quantities printed by the logger
-    - !!str Energy
-    - !!str E_diff
-    - !!str F_eps
-    - !!str X
-    - !!str X_grad
+  DUMP_QUANTITIES: null  # null uses engine defaults (Energy, X, Force)
+  LOG_QUANTITIES: null   # null uses engine defaults (Energy, E_diff, F_eps, X, X_grad)
   REQUIRE_GRAD: !!bool False  # see above
   # DIMER only
   CURVATURE_THRES: !!float -0.1  # curvature threshold for rotation convergence
@@ -589,7 +611,7 @@ VIBRATION:
 # NEB transition state
 NEB:
   ALGO: !!str 'CI-NEB'   # option: CI-NEB
-  N_IMAGES: !!int 7      # images number for CI-NEB calc.
+  N_IMAGES: !!int 7      # intermediate images for CI-NEB; the image set has N_IMAGES + 2 structures
   SPRING_CONST: 5.0      # spring constant for NEB
   OPTIMIZER: !!str FIRE  # optimizer for CI-NEB. Now only support FIRE.
   #OPTIMIZER_CONFIGS: Optional[Dict[str, Any]] = None, other kwargs of optimizer.
@@ -598,6 +620,8 @@ NEB:
   F_THRESHOLD: !!float 0.05   # see args in section `RELAXATION`
   MAXITER: !!int 20           # see args in section `RELAXATION`
   REQUIRE_GRAD: !!bool False  # see args in section `RELAXATION`
+  DUMP_QUANTITIES: null  # null uses engine defaults (Energy, X, Force)
+  LOG_QUANTITIES: null   # null uses engine defaults (Energy, E_diff, F_eps, X, X_grad)
 
 # molecular dynamics
 MD:
@@ -610,11 +634,14 @@ MD:
   MAX_STEP: !!int 100  # total time (fs) = TIME_STEP * MAX_STEP
   T_INIT: !!float 298.15  # Initial Temperature, Unit: K. For ENSEMBLE=NVE, T_INIT is only used to generate ramdom initial velocities by Boltzmann dist.
   OUTPUT_COORDS_PER_STEP: !!int 1  # To control the frequency of outputting atom coordinates. If verbose = 3, atom velocities would also be outputted.
+  DUMP_QUANTITIES: null     # quantities written to the trajectory; null uses engine defaults (MD: Energy, X, V, Force; CMD adds Fc and enabled Fixman G/w)
+  LOG_QUANTITIES: null      # quantities printed by the logger; null uses engine defaults
   MOVE_TO_CENTER_FREQ: !!int 20   # how many steps that move atoms to the barycenter and zeroize the bulk velocities
   
   # Followings are Constrained MD only  <<<
   CONSTR_MD_SCHEME: !!str BLUE_MOON  # CMD only: BLUE_MOON or SLOW_GROWTH. For SLOW_GROWTH, if not set the constr_val function, it will be a trivial CMD.
-  N_IMAGES: !!int 3         # BLUE_MOON interpolation images; SLOW_GROWTH parallel copies (use 1 for one trajectory)
+  N_IMAGES: !!int 3         # image count consumed by the generator; SLOW_GROWTH parallel copies. Ignored for IMAGES_DATA_PATH_LIST
+  IMAGE_INTERP_METHOD: !!str gaussian_legendre  # BLUE_MOON placement: linear, gaussian_legendre, gauss_hermite, gauss_laguerre, lobatto, chebyshev
   CONSTR_THRESHOLD: !!float 1.e-5
   REQUIRE_FIXMAN: !!str auto  # `auto` means `True` for `BLUE_MOON` and False for `SLOW_GROWTH`. One may also set True/False manually.
   # Optional: constraints
@@ -635,6 +662,8 @@ MC:
   T_SCHEME_PARAM: !!float 0.  # the parameter to control temperature updating. See class `BatchMC.MetropolisMC.MMC` for details.
   OUTPUT_COORDS_PER_STEP: !!int 1  # see `MD` section above
   MOVE_TO_CENTER_FREQ: !!int 20    # see `MD` section above
+  DUMP_QUANTITIES: null  # null uses engine defaults (Energy, X)
+  LOG_QUANTITIES: null   # null uses engine defaults (Energy, delta_E, is_accept, temperature, X)
 
 # model configs
 MODEL_TYPE: !!str pyg  # pyg, pyg_multi, mace, vasp, or custom
@@ -785,6 +814,29 @@ and presents its energy and forces through the protocol expected by the low-leve
 layer provides convenience only; the numerical engines remain usable without a deep-learning model or a
 specific graph framework.
 
+For package callers, `make_block_wrapper` in
+`BUCToolkit.utils.function_utils` composes an ordinary wrapper with two
+splitter instances: one for func/Energy outputs and one for Grad outputs.
+Pyg wrappers and y-dependent Grad contracts use the paired subclass, which
+evaluates Energy and Grad in the same block loop and caches the full-batch
+gradient; generic wrappers use the independent subclass, where Energy and
+Grad receive their own args and kwargs. `is_grad_func_contain_y` requires the
+same call arguments for Energy and Grad; the high-level API integration passes
+`False`. Splitter classes expose `_SPLITTER_TYPE`, `cut(...)`, `push(output)`,
+`is_output_completed`, `take_output(dim=0)`, and `reset()`. `cut` returns
+`(block_x, block_args, block_kwargs)` triples and prepares the output list;
+`push` collects each block output; `take_output` concatenates the collected
+outputs once when the list is complete; `reset` restores the initial state
+after a failed evaluation. `make_block_wrapper` checks that the wrapper
+`_WRAPPER_TYPE` and splitter `_SPLITTER_TYPE` match at construction, then
+creates separate energy/grad splitter instances. `PygSplitter` slices the
+atom-flattened `X` by the graph `batch`/`ptr` counts, and the blocked wrapper
+restores the assembled gradient to the caller's `X` shape. `get_splitter(name,
+file_path=None)` in `BUCToolkit.utils.model_wrappers.splitters` returns a
+preset splitter class when `file_path` is `None`, or loads the named class
+from the file otherwise. Custom wrappers declare `_WRAPPER_TYPE`; custom
+splitter classes declare a matching `_SPLITTER_TYPE`.
+
 For a recent VASP build with the official Python plugin support, use
 `VASP_PluginModel`. On its first call it writes `vasp_plugin.py` in the working directory,
 starts one long-lived VASP job through IPC, and keeps subsequent `Energy`/`Grad` requests
@@ -917,32 +969,85 @@ runner = bt.BatchMD.ConstrNVT(
 runner.run(...)   # See the section `Using as a Python Package` above
 
 ```
-All constraints function are simultaneously solved by QR factorization 
-of mass-weighted Jacobian matrix (shape: (n_constr, n_atoms * n_dim)) 
-in parallel instead of serially iterating each constraint.
-* Vectors on the (co)tangent bundle (e.g., velocities, gradients) is **projected** to keep constrains:
+All constraint functions are solved simultaneously by a thin QR factorization of the
+mass-weighted constraint Jacobian (shape: `(n_constraint, n_atom * n_dim)`) instead of
+iterating the constraints one by one. For each batch sample, flatten the coordinates to
+`x`, write the constraints as `S(x) = q(t)`, and let `J = dS/dx`.
+
+* Vectors of the (co)tangent bundle (e.g., velocities, gradients) are kept on the
+  tangent space by **projection**:
 
 $$
-Q R = J_{\rm constraints}^T M^{-1/2}; Q = [Q_1, Q_2]
-$$
-$$
-P = M^{-1/2} Q_2 Q_2^T M^{1/2} = M^{-1/2} (I - Q_1 Q_1^T) M^{1/2}
-$$
-$$
-v = P \tilde{v}
+M^{-1/2} J^T = Q R, \qquad
+P = I - M^{-1/2} Q Q^T M^{1/2}, \qquad
+v = P \tilde{v},
 $$
 
-* Points on the constraint manifold (e.g., atom positions) is iteratively applied **retraction mapping**:
+where `Q^T Q = I`, hence `J P v = 0`. For a time-dependent target the manifold itself
+moves, so the projected velocity carries an additional normal component:
 
 $$
-y^{(i)} = S(X^{(i-1)})
-$$
-$$
-X^{(i)} = X^{(i-1)} - M^{-1/2} Q R^{-T} y^{(i)}
+v = P \tilde{v} + M^{-1/2} Q R^{-T} \dot{q}(t), \qquad J v = \dot{q}(t).
 $$
 
-until constraint error is less than the threshold. This is a Newton iterative form thus leading to 
-a quadratic convergence rate.
+* Points on the constraint manifold (e.g., atom positions) are brought back by a
+  **Newton iteration in a fixed reference normal basis**. Let `X_ref` be the reference
+  configuration and `t*` the constrained time. The basis
+
+$$
+M^{-1/2} J(X_{\mathrm{ref}})^T = Q_{\mathrm{ref}} R_{\mathrm{ref}},
+\qquad B = M^{-1/2} Q_{\mathrm{ref}},
+$$
+
+restricts the correction to the affine set
+
+$$
+X(\mu) = \tilde{X} + B \mu, \qquad S(X(\mu)) = q(t_*),
+$$
+
+whose only unknown is the `n_constraint`-dimensional multiplier `mu`. Newton's method on
+this reduced equation is
+
+$$
+A^{(k)} = J(X^{(k)}) B, \qquad r^{(k)} = S(X^{(k)}) - q(t_*), \qquad
+\mu^{(k+1)} = \mu^{(k)} - \alpha_k \left( A^{(k)} \right)^{-1} r^{(k)},
+$$
+
+starting from `mu = 0`. The `'newton'` solver takes `alpha_k = 1`, while the `'damped'`
+solver reduces `alpha_k` by backtracking until the maximum absolute residual decreases.
+Only the basis `B` is fixed and `J` is evaluated again in every sub-iteration, so this is
+a full Newton method on the reduced problem, locally quadratic for smooth constraints
+when `J(X*) B` is nonsingular and the initial residual is small enough. The correction
+`dX = B mu` is orthogonal to the reference tangent space in the mass metric,
+`u^T M dX = 0` for every `u` with `J(X_ref) u = 0`, and the constraint force it
+represents,
+
+$$
+F_c \propto M\, dX = J(X_{\mathrm{ref}})^T R_{\mathrm{ref}}^{-1} \mu
+$$
+
+is Euclidean-normal to the manifold. Hence `F_c · v = 0` for every velocity with
+`J v = 0`: the constraint force performs no work and the step conserves energy.
+
+#### Constrained geodesic (Christoffel) solver
+
+As an alternative to alternating projection and retraction, the geodesic equation of the
+constraint manifold can be integrated directly:
+
+$$
+\frac{dV}{dt} = -\Gamma(V, V) + M^{-1} F_{\mathrm{tan}},
+\qquad
+\Gamma(V, V) = M^{-1/2} Q R^{-T} \left[ (V \cdot \nabla) J \right] V,
+$$
+
+where `F_tan` is the tangent-projected physical force and `(V · ∇)J` is the directional
+derivative of the constraint Jacobian, obtained by a batched Hessian-vector product. The
+equation of motion is discretized with the implicit midpoint rule, and the Woodbury
+identity reduces the `n_atom * n_dim`-order Newton matrix to an `n_constraint`-order
+block, so the factorization cost follows the number of constraints rather than `3 N_atom`.
+The velocity update is relaxed by a factor `omega <= 1`.
+
+The solver is provided as the standalone entry `BaseConstr.christoffel_solver`.
 
 Note that complicated constraint functions may be computationally expensive.
 
