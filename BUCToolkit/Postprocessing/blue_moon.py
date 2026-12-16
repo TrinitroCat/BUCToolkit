@@ -7,9 +7,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import warnings
+from dataclasses import dataclass, field
 from os import PathLike
-from typing import Any, Callable, List, Sequence
+from typing import Any, Callable, List, Sequence, Tuple
 
 import numpy as np
 import torch as th
@@ -26,16 +27,198 @@ from .trajectory import (
 _KB_EV_PER_K = 8.617333262145e-5
 
 
+class _LegendreBasis:
+    """Private adapter for Legendre basis evaluation and analytic integration."""
+
+    @staticmethod
+    def vander(t: np.ndarray, fit_order: int) -> np.ndarray:
+        """Return Legendre basis values ``P_l(t)`` for ``l=0..fit_order``.
+
+        Args:
+            t: Scaled CV nodes on ``[-1, 1]``.
+            fit_order: Highest basis order (polynomial degree).
+
+        Returns:
+            Matrix with shape ``(len(t), fit_order + 1)``.
+        """
+        return np.polynomial.legendre.legvander(t, fit_order)
+
+    @staticmethod
+    def integrate(coefficients: np.ndarray) -> np.ndarray:
+        """Return Legendre coefficients of the analytic antiderivative.
+
+        Args:
+            coefficients: Legendre expansion coefficients.
+
+        Returns:
+            Legendre coefficients of the antiderivative.
+        """
+        return np.polynomial.legendre.legint(coefficients)
+
+    @staticmethod
+    def evaluate(coefficients: np.ndarray, t: np.ndarray) -> np.ndarray:
+        """Evaluate a Legendre series at ``t``.
+
+        Args:
+            coefficients: Legendre expansion coefficients.
+            t: Scaled CV values.
+
+        Returns:
+            Series values at ``t``.
+        """
+        return np.polynomial.legendre.legval(t, coefficients)
+
+
+_LEGENDRE_BASIS = _LegendreBasis()
+
+
 @dataclass(frozen=True)
 class BlueMoonResult:
-    """Blue-Moon image statistics and integrated relative free energies."""
+    """Blue-Moon image statistics and reconstructed free-energy path.
+
+    ``collective_variable_path`` and ``mean_force`` retain the sampled image
+    nodes and mean forces. The continuous free-energy path is reconstructed
+    lazily from these nodes, the stored quadrature weights, the CV interval,
+    and the selected basis. Use :meth:`make_fep` for the analytic path
+    callable or :meth:`free_energy` for a uniformly resampled curve.
+
+    Args:
+        image_order: Applied image permutation.
+        collective_variable_path: Mean CV value at every ordered image node.
+        mean_force: Mean force at every ordered image node.
+        mean_force_standard_error: Optional per-image force standard error.
+        weight_sum: Sum of frame statistical weights per image.
+    """
 
     image_order: np.ndarray
     collective_variable_path: np.ndarray
     mean_force: np.ndarray
     mean_force_standard_error: np.ndarray | None
     weight_sum: np.ndarray
-    free_energy: np.ndarray
+    _integral_weights: np.ndarray = field(repr=False, compare=False)
+    _cv_interval: Tuple[float, float] = field(repr=False, compare=False)
+    _reference_image: int | None = field(
+        repr=False, compare=False, default=None
+    )
+    _basis: Any = field(
+        repr=False, compare=False, default=_LEGENDRE_BASIS
+    )
+
+    def make_fep(
+            self,
+            fit_order: int = -1,
+    ) -> Callable[[np.ndarray], np.ndarray]:
+        """Build an analytic free-energy path callable.
+
+        All sampled CV nodes participate in the Legendre L2 fit. Positive
+        ``fit_order`` selects the highest basis order (polynomial degree); the
+        basis matrix has shape ``(n_nodes, fit_order + 1)``. Values ``<= 0`` or
+        ``>= n_nodes`` select the maximum order ``n_nodes - 1``; values
+        strictly greater than ``n_nodes`` emit a warning.
+
+        Args:
+            fit_order: Requested Legendre fit order, or non-positive to use the
+                maximum order.
+
+        Returns:
+            Callable accepting CV values and returning free energies relative
+            to the selected reference image (or the lower CV interval endpoint
+            when no reference image was selected).
+
+        Raises:
+            ValueError: If the stored nodes, forces, and weights cannot form a
+                valid weighted L2 fit.
+        """
+        nodes = np.asarray(
+            self.collective_variable_path[:, 0], dtype=np.float64
+        )
+        mean_force = np.asarray(self.mean_force[:, 0], dtype=np.float64)
+        weights = np.asarray(self._integral_weights, dtype=np.float64)
+
+        # Section: Resolve the requested Legendre fit order.
+        fit_order = int(fit_order)
+        n_nodes = nodes.size
+        if fit_order <= 0 or fit_order >= n_nodes:
+            if fit_order > n_nodes:
+                warnings.warn(
+                    f'`fit_order` ({fit_order}) exceeds the number of CV nodes '
+                    f'({n_nodes}); using the maximum order {n_nodes - 1}.',
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+            degree = n_nodes - 1
+        else:
+            degree = fit_order
+
+        # Section: Fit the mean force by weighted Legendre least squares.
+        # All sampled nodes are retained; fit_order only changes the number of
+        # columns in the basis matrix.
+        lower, upper = self._cv_interval
+        width = upper - lower
+        # Legendre polynomials are orthogonal on [-1, 1], so map the closed CV
+        # interval to that coordinate system before fitting.
+        scaled_nodes = (2.0 * nodes - (lower + upper)) / width
+        basis_values = self._basis.vander(scaled_nodes, degree)
+        sqrt_weights = np.sqrt(weights)
+        coefficients, _, _, _ = np.linalg.lstsq(
+            basis_values * sqrt_weights[:, None],
+            mean_force * sqrt_weights,
+            rcond=None,
+        )
+
+        # Section: Integrate the Legendre series and apply the reference offset.
+        antiderivative = self._basis.integrate(coefficients)
+        lower_value = self._basis.evaluate(
+            antiderivative, np.asarray(-1.0)
+        )
+        baseline = lower_value
+        if self._reference_image is not None:
+            baseline = self._basis.evaluate(
+                antiderivative,
+                np.asarray(scaled_nodes[self._reference_image]),
+            )
+        # The antiderivative is with respect to the scaled coordinate t, hence
+        # the factor (b - a) / 2 converts it back to CV units.
+        scale = 0.5 * width
+
+        def fep(cv_values: np.ndarray) -> np.ndarray:
+            """Evaluate the analytic free-energy path at CV values.
+
+            Args:
+                cv_values: Scalar or array-like CV values.
+
+            Returns:
+                Free-energy values with the same shape as ``cv_values``.
+            """
+            cv_values = np.asarray(cv_values, dtype=np.float64)
+            scaled = (2.0 * cv_values - (lower + upper)) / width
+            values = self._basis.evaluate(antiderivative, scaled)
+            return scale * (values - baseline)
+
+        return fep
+
+    def free_energy(
+            self,
+            n_points: int = 50,
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """Evaluate the free-energy path on a uniform CV grid.
+
+        Args:
+            n_points: Number of uniformly spaced CV points. It is converted
+                explicitly to ``int`` and passed to :func:`numpy.linspace`.
+
+        Returns:
+            Tuple ``(cv_grid, free_energy)`` containing the uniformly spaced
+            CV values and the corresponding free-energy values.
+        """
+        # Section: Resample the analytic path on a uniform CV grid.
+        # Explicit conversion lets int() and np.linspace() own their input
+        # validation instead of duplicating those checks here.
+        n_points = int(n_points)
+        lower, upper = self._cv_interval
+        cv_grid = np.linspace(lower, upper, n_points)
+        fep = self.make_fep()
+        return cv_grid, fep(cv_grid)
 
 
 class BlueMoonCalculator:
@@ -51,8 +234,11 @@ class BlueMoonCalculator:
 
     ``<w * (Fc + kB*T*G)>_constraint / <w>_constraint``.
 
-    The resulting image mean forces are combined with the final integration
-    weights ``sum_i w_i F_i``. The weights are produced by the image-set
+    The resulting image mean forces and the stored integration weights are
+    used as ordinary closed-interval quadrature weights. The free-energy path
+    is reconstructed by an L2 Legendre fit to the mean force and analytic
+    integration of the Legendre series, rather than by prefix sums of the
+    global quadrature weights. The weights are produced by the image-set
     generator and stored in the trajectory; this calculator does not infer or
     rescale them. No biasing-potential unbiasing is included because this
     calculator is specifically for exact holonomic constraints.
@@ -191,10 +377,10 @@ class BlueMoonCalculator:
             stop: Exclusive final frame.
             stride: Positive sampling stride.
             image_order: Optional permutation defining path order.
-            integral_weights: Final image weights for ``sum_i w_i F_i``. When
-                omitted, the segment's ``integral_weights`` column is read and
-                must be constant across the selected frames.
-            reference_image: Optional image whose cumulative free energy is
+            integral_weights: Quadrature weights over the closed CV interval.
+                When omitted, the segment's ``integral_weights`` column is read
+                and must be constant across the selected frames.
+            reference_image: Optional image where the free-energy path is
                 shifted to zero.
             block_size: Optional number of selected frames per error-analysis
                 block.
@@ -205,8 +391,10 @@ class BlueMoonCalculator:
         Raises:
             NotImplementedError: If the CV has more than one component.
             ValueError: If no weights are available, the stored weights vary
-                across selected frames, or a weight count is inconsistent.
+                across selected frames, a weight count is inconsistent, or the
+                CV nodes and weights cannot define a free-energy path.
         """
+        # Section: Collect CV values and constraint forces.
         _require_segment_columns(segment, 'Fc')
         collective_variables = resolve_cv_trajectory(
             segment,
@@ -228,6 +416,7 @@ class BlueMoonCalculator:
                 f'{collective_variables.shape} and {constraint_forces.shape}.'
             )
 
+        # Section: Assemble per-frame force samples and statistical weights.
         if use_fixman:
             _require_segment_columns(segment, 'G', 'w')
             if temperature is None:
@@ -263,6 +452,7 @@ class BlueMoonCalculator:
             weights = np.ones(constraint_forces.shape[:2], dtype=np.float64)
             force_samples = constraint_forces
 
+        # Section: Validate statistical weights and mask inactive frames.
         if not np.all(np.isfinite(weights)) or np.any(weights < 0.):
             raise ValueError('Blue-Moon weights must be non-negative and finite.')
 
@@ -292,6 +482,7 @@ class BlueMoonCalculator:
             active[..., None], collective_variables, 0.
         )
 
+        # Section: Estimate per-image mean force and CV value.
         mean_force = np.sum(
             force_samples * weights[..., None], axis=0
         ) / weight_sum[:, None]
@@ -302,6 +493,7 @@ class BlueMoonCalculator:
             force_samples, weights, block_size
         )
 
+        # Section: Apply path order and select quadrature weights.
         n_images = segment['n_images']
         order = BlueMoonCalculator._validate_image_order(image_order, n_images)
         cv_path = cv_path[order]
@@ -364,8 +556,37 @@ class BlueMoonCalculator:
             raise ValueError('`integral_weights` must be finite.')
 
         image_weights = image_weights[order]
-        free_energy = np.cumsum(image_weights * mean_force[:, 0])
 
+        # Section: Validate CV nodes and derive the closed CV interval.
+        cv_nodes = np.asarray(cv_path[:, 0], dtype=np.float64)
+        if n_images < 2:
+            raise ValueError(
+                'At least two CV nodes are required to define a free-energy path.'
+            )
+        if not np.all(np.isfinite(cv_nodes)):
+            raise ValueError('CV nodes must be finite.')
+        if np.unique(cv_nodes).size != n_images:
+            raise ValueError(
+                'CV nodes must be distinct to approximate the mean force as a '
+                'function of the collective variable.'
+            )
+        if np.any(image_weights <= 0.):
+            raise ValueError(
+                '`integral_weights` must be positive for the weighted L2 '
+                'Legendre fit.'
+            )
+        interval_width = float(np.sum(image_weights))
+        # For ordinary quadrature weights exact for linear functions, the sum
+        # gives the interval width and the weighted mean gives its midpoint.
+        interval_center = float(
+            np.sum(image_weights * cv_nodes) / interval_width
+        )
+        cv_interval = (
+            interval_center - 0.5 * interval_width,
+            interval_center + 0.5 * interval_width,
+        )
+
+        # Section: Normalize the free-energy reference image.
         if reference_image is not None:
             if not isinstance(reference_image, int):
                 raise TypeError(
@@ -379,15 +600,17 @@ class BlueMoonCalculator:
                     f'`reference_image` must index the ordered path of length '
                     f'{n_images}, but got {reference_image}.'
                 )
-            free_energy -= free_energy[reference_image]
 
+        # Section: Store canonical reconstruction state.
         return BlueMoonResult(
             image_order=order,
             collective_variable_path=cv_path,
             mean_force=mean_force,
             mean_force_standard_error=standard_error,
             weight_sum=weight_sum,
-            free_energy=free_energy,
+            _integral_weights=image_weights,
+            _cv_interval=cv_interval,
+            _reference_image=reference_image,
         )
 
     def calculate(
@@ -420,24 +643,24 @@ class BlueMoonCalculator:
             stride: Positive sampling stride.
             image_order: Optional permutation defining path order. By default
                 the original batch order is the path order.
-            integral_weights: Final image weights for ``sum_i w_i F_i``. When
-                omitted, the trajectory's ``integral_weights`` column is read
-                and must be constant across the selected frames.
-            reference_image: Optional image whose cumulative free energy is
-                shifted to zero. If ``None``, no shift is applied and
-                ``free_energy[-1]`` is the total integral.
+            integral_weights: Quadrature weights over the closed CV interval.
+                When omitted, the trajectory's ``integral_weights`` column is
+                read and must be constant across the selected frames.
+            reference_image: Optional image where the free-energy path is
+                shifted to zero. If ``None``, no shift is applied.
             block_size: Optional number of selected frames per error-analysis
                 block. Incomplete trailing blocks are discarded.
 
         Returns:
             List of :class:`BlueMoonResult`, one for each trajectory segment
             in file order. Mean forces have units eV per CV unit and
-            integrated free energies have units eV.
+            free energies have units eV.
 
         Raises:
             NotImplementedError: If the CV has more than one component.
             ValueError: If no weights are available, the stored weights vary
-                across selected frames, or a weight count is inconsistent.
+                across selected frames, a weight count is inconsistent, or the
+                CV nodes and weights cannot define a free-energy path.
         """
         return [
             self._calculate_segment(

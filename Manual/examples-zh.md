@@ -512,6 +512,8 @@ free_energies = BlueMoonCalculator(trajectory).calculate(
     use_fixman=False,
     image_order=None,
 )
+# 每个 BlueMoonResult 可给出解析路径和用于画图的均匀网格曲线。
+cv_grid, fep_values = free_energies[0].free_energy(n_points=50)
 works = ConstraintWorkCalculator(trajectory).calculate(
     cv_func=constr_func,
     temperature=298.15,

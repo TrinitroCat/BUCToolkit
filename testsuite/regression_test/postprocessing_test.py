@@ -173,14 +173,18 @@ class PostprocessingTest(unittest.TestCase):
         """Each independent segment is calculated and returned in file order."""
         path = self._path('multi_segment_calc.bin')
         segments = []
-        for n_frame, n_images, force, atomic_numbers in (
+        for n_frame, n_images, force, atomic_numbers, cv_targets, image_weights in (
                 (
-                    6, 1, 1.,
-                    np.asarray(((1,),), dtype=np.int64),
+                    6, 2, 1.,
+                    np.asarray(((1,), (1,)), dtype=np.int64),
+                    np.asarray((0., 1.), dtype=np.float64),
+                    np.asarray((0.5, 0.5), dtype=np.float64),
                 ),
                 (
-                    5, 2, 2.,
-                    np.asarray(((1,), (8,)), dtype=np.int64),
+                    5, 3, 2.,
+                    np.asarray(((1,), (8,), (1,)), dtype=np.int64),
+                    np.asarray((0., 1., 2.), dtype=np.float64),
+                    np.asarray((0.5, 1., 0.5), dtype=np.float64),
                 ),
         ):
             target = np.linspace(0., 1., n_frame, dtype=np.float32)
@@ -196,9 +200,12 @@ class PostprocessingTest(unittest.TestCase):
                     'X': coordinates,
                     'V': np.ones_like(coordinates),
                     'Fc': forces,
-                    'integral_weights': np.full(
-                        (n_frame, n_images), 0.5, dtype=np.float32
-                    ),
+                    'CV': np.broadcast_to(
+                        cv_targets[None, :], (n_frame, n_images)
+                    ).copy(),
+                    'integral_weights': np.broadcast_to(
+                        image_weights[None, :], (n_frame, n_images)
+                    ).copy(),
                 },
             ))
         _write_named_md_dump_segments(path, segments)
@@ -210,26 +217,35 @@ class PostprocessingTest(unittest.TestCase):
         self.assertEqual(len(work_results), 2)
         self.assertEqual(
             [result.work.shape for result in work_results],
-            [(1,), (2,)],
+            [(2,), (3,)],
         )
         self.assertEqual(
             [result.cumulative_work.shape for result in work_results],
-            [(6, 1), (5, 2)],
+            [(6, 2), (5, 3)],
         )
-        self.assertTrue(np.allclose(work_results[0].work, [1.]))
-        self.assertTrue(np.allclose(work_results[1].work, [2., 2.]))
+        self.assertTrue(np.allclose(work_results[0].work, [1., 1.]))
+        self.assertTrue(np.allclose(work_results[1].work, [2., 2., 2.]))
 
         blue_results = BlueMoonCalculator(path).calculate(
-            cv_func=lambda X: X[0, 0].reshape(1),
+            cv_column='CV',
             use_fixman=False,
         )
         self.assertEqual(len(blue_results), 2)
         self.assertEqual(
             [result.mean_force.shape for result in blue_results],
-            [(1, 1), (2, 1)],
+            [(2, 1), (3, 1)],
         )
-        self.assertTrue(np.allclose(blue_results[0].free_energy, [0.5]))
-        self.assertTrue(np.allclose(blue_results[1].free_energy, [1., 2.]))
+        for result, expected in zip(
+                blue_results,
+                (np.asarray((0., 1.)), np.asarray((0., 2., 4.))),
+        ):
+            fep_values = result.make_fep()(
+                result.collective_variable_path[:, 0]
+            )
+            self.assertTrue(np.allclose(fep_values, expected))
+            grid, values = result.free_energy()
+            self.assertEqual(grid.shape, (50,))
+            self.assertEqual(values.shape, (50,))
 
         vib_results = VibrationalSpectrumCalculator(
             path, sample_spacing_fs=1.
@@ -237,7 +253,7 @@ class PostprocessingTest(unittest.TestCase):
         self.assertEqual(len(vib_results), 2)
         self.assertEqual(
             [result.vacf.shape for result in vib_results],
-            [(1, 6), (2, 5)],
+            [(2, 6), (3, 5)],
         )
 
     def test_constraint_work_and_jarzynski_average(self):
@@ -313,12 +329,18 @@ class PostprocessingTest(unittest.TestCase):
         correction = KB_EV_PER_K * temperature * 0.5
         expected_force = np.asarray((0., 2., 4.)) + correction
         expected_free_energy = np.asarray((
-            0.5 * correction,
-            2. + 1.5 * correction,
+            0.,
+            1. + correction,
             4. + 2. * correction,
         ))
         self.assertTrue(np.allclose(result.mean_force[:, 0], expected_force))
-        self.assertTrue(np.allclose(result.free_energy, expected_free_energy))
+        fep_values = result.make_fep()(
+            result.collective_variable_path[:, 0]
+        )
+        self.assertTrue(np.allclose(fep_values, expected_free_energy))
+        grid, values = result.free_energy(n_points=3)
+        self.assertTrue(np.allclose(grid, [0., 1., 2.]))
+        self.assertTrue(np.allclose(values, expected_free_energy))
         self.assertTrue(np.allclose(result.weight_sum, n_frame * np.asarray((1., 2., 4.))))
         self.assertTrue(np.allclose(result.mean_force_standard_error, 0., atol=1e-14))
 
@@ -332,7 +354,7 @@ class PostprocessingTest(unittest.TestCase):
             (n_frame, n_batch, 1),
         ).copy()
         image_weights = np.broadcast_to(
-            np.asarray((0.5, 1., 0.5), dtype=np.float64)[None, :],
+            np.asarray((1., 1., 1.), dtype=np.float64)[None, :],
             (n_frame, n_batch),
         ).copy()
         path = self._path('blue_moon_override.bin')
@@ -345,11 +367,17 @@ class PostprocessingTest(unittest.TestCase):
         results = BlueMoonCalculator(path).calculate(
             cv_values=cv_targets,
             use_fixman=False,
-            integral_weights=[1., 1., 1.],
+            integral_weights=[0.5, 1., 0.5],
         )
         self.assertEqual(len(results), 1)
         result = results[0]
-        self.assertTrue(np.allclose(result.free_energy, [0., 1., 3.]))
+        fep_values = result.make_fep()(
+            result.collective_variable_path[:, 0]
+        )
+        self.assertTrue(np.allclose(fep_values, [0., 0.5, 2.]))
+        grid, values = result.free_energy(n_points=3)
+        self.assertTrue(np.allclose(grid, [0., 1., 2.]))
+        self.assertTrue(np.allclose(values, [0., 0.5, 2.]))
 
     def test_blue_moon_rejects_varying_stored_weights(self):
         """A stored weight column that changes across frames is rejected."""
@@ -420,12 +448,85 @@ class PostprocessingTest(unittest.TestCase):
         expected_force = np.asarray((2., 4.)) + correction
         self.assertTrue(np.allclose(result.mean_force[:, 0], expected_force))
         self.assertTrue(np.allclose(result.weight_sum, n_frame - 1))
-        self.assertTrue(np.allclose(
-            result.free_energy,
-            [0.5 * expected_force[0],
-             0.5 * expected_force[0] + 0.5 * expected_force[1]],
+        expected_free_energy = np.asarray((
+            0.,
+            0.5 * (expected_force[0] + expected_force[1]),
         ))
+        fep_values = result.make_fep()(
+            result.collective_variable_path[:, 0]
+        )
+        self.assertTrue(np.allclose(fep_values, expected_free_energy))
         self.assertTrue(np.allclose(result.mean_force_standard_error, 0.))
+
+    def test_blue_moon_legendre_path_and_fit_order(self):
+        """Gauss nodes are integrated analytically on the CV interval."""
+        n_frame = 4
+        n_nodes = 4
+        lower = -1.
+        upper = 2.
+        standard_nodes, standard_weights = (
+            np.polynomial.legendre.leggauss(n_nodes)
+        )
+        nodes = (
+            0.5 * (lower + upper)
+            + 0.5 * (upper - lower) * standard_nodes
+        )
+        integral_weights = 0.5 * (upper - lower) * standard_weights
+        mean_force = 3. * nodes ** 2 - 2. * nodes + 1.
+        forces = np.broadcast_to(
+            mean_force[None, :, None],
+            (n_frame, n_nodes, 1),
+        ).copy()
+        path = self._path('blue_moon_legendre.bin')
+        _write_named_md_dump(
+            path,
+            atomic_numbers=np.ones((n_nodes, 1), dtype=np.int64),
+            Fc=forces,
+            integral_weights=np.broadcast_to(
+                integral_weights[None, :], (n_frame, n_nodes)
+            ).copy(),
+        )
+        results = BlueMoonCalculator(path).calculate(
+            cv_values=nodes[:, None],
+            use_fixman=False,
+            reference_image=1,
+        )
+        self.assertEqual(len(results), 1)
+        result = results[0]
+
+        def antiderivative(values):
+            return values ** 3 - values ** 2 + values
+
+        expected = (
+            antiderivative(nodes)
+            - antiderivative(nodes[1])
+        )
+        fep = result.make_fep()
+        self.assertTrue(np.allclose(fep(nodes), expected))
+
+        grid, values = result.free_energy(n_points=11)
+        self.assertEqual(grid.shape, (11,))
+        self.assertEqual(values.shape, (11,))
+        self.assertTrue(np.allclose(
+            grid, np.linspace(lower, upper, 11)
+        ))
+        self.assertTrue(np.allclose(
+            values,
+            antiderivative(grid) - antiderivative(nodes[1]),
+        ))
+
+        self.assertTrue(np.allclose(
+            result.make_fep(fit_order=2)(nodes), expected
+        ))
+        self.assertFalse(np.allclose(
+            result.make_fep(fit_order=1)(nodes), expected
+        ))
+        self.assertTrue(np.allclose(
+            result.make_fep(fit_order=n_nodes)(nodes), expected
+        ))
+        with self.assertWarns(RuntimeWarning):
+            warned = result.make_fep(fit_order=n_nodes + 1)(nodes)
+        self.assertTrue(np.allclose(warned, expected))
 
     def test_blue_moon_rejects_all_zero_weight_image(self):
         """An image with zero total weight is rejected explicitly."""

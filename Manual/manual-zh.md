@@ -347,8 +347,11 @@ low-level `Frequency` 计算器接受 `method`、可选 `block_size`、有限差
 按文件中的 header/data 分段独立读取每个 segment，并提供各段的 header、
 列、原子序数、质量、帧/镜像选择和堆叠操作。
 `BlueMoonCalculator` 接受轨迹，并可选择镜像顺序、collective-variable
-数值或列、帧范围、温度和 Fixman 权重；最终 `integral_weights` 从轨迹列读取
-或显式传入，不再推断积分规则。
+数值或列、帧范围、温度和 Fixman 权重；`integral_weights` 从轨迹列读取或
+显式传入，不再推断积分规则。自由能路径由平均力的 L2 勒让德拟合和勒让德
+解析积分重建；`BlueMoonResult.make_fep(fit_order=-1)` 返回解析路径
+Callable，`BlueMoonResult.free_energy(n_points=50)` 返回均匀 CV 网格上的
+`(cv_grid, free_energy)`。
 `ConstraintWorkCalculator` 可选择 CV 数值/列、温度、帧范围、stride、积分
 规则、力符号和共同协议容差。`VibrationalSpectrumCalculator` 接受轨迹和
 `sample_spacing_fs`，计算时可指定速度列、帧范围、窗口和归一化选项。每个

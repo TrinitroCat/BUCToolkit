@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Reworked Blue-Moon free-energy postprocessing: the mean force on the CV
+  nodes is fitted with a weighted L2 Legendre expansion using all sample nodes
+  and the existing `integral_weights` quadrature weights, then integrated
+  analytically so `BlueMoonResult` exposes the continuous free-energy path via
+  `make_fep(fit_order=-1)` and a uniformly resampled `(cv_grid, free_energy)`
+  through `free_energy(n_points=50)`. The old node-wise cumulative
+  `free_energy` array was removed.
 - Reworked post-processing trajectory I/O for multi-batch dump files:
   `MDTrajectory` now reads every appended header/data segment independently
   through `read_dump_segments` instead of merging headers, retains each

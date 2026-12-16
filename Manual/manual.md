@@ -400,8 +400,13 @@ paired data. MACE loaders use the same split with model-specific data.
 exposes per-segment headers, columns, atomic numbers, masses, frame/image
 selection, and stacking. `BlueMoonCalculator` consumes a trajectory and
 selects image order, collective-variable values or columns, frame range,
-temperature, Fixman weighting, and final `integral_weights` read from the
+temperature, Fixman weighting, and `integral_weights` read from the
 trajectory or supplied explicitly; it does not infer an integration rule.
+The free-energy path is reconstructed from an L2 Legendre fit of the mean
+force using the supplied quadrature weights and analytic Legendre
+integration. `BlueMoonResult.make_fep(fit_order=-1)` returns the analytic
+path callable, and `BlueMoonResult.free_energy(n_points=50)` returns
+`(cv_grid, free_energy)` on a uniform CV grid.
 `ConstraintWorkCalculator` selects CV values/columns, temperature, frame
 range, stride, integration rule, force sign, and common-protocol tolerance.
 `VibrationalSpectrumCalculator` takes a trajectory and `sample_spacing_fs`;

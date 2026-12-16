@@ -162,8 +162,9 @@ class ConstrainedFreeEnergyTest(unittest.TestCase):
         self.assertEqual(len(results), 1)
         result = results[0]
         self.assertTrue(np.all(np.isfinite(result.mean_force)))
-        self.assertTrue(np.all(np.isfinite(result.free_energy)))
-        return float(result.free_energy[-1])
+        _, free_energy = result.free_energy()
+        self.assertTrue(np.all(np.isfinite(free_energy)))
+        return float(free_energy[-1])
 
     def _run_jarzynski(self, output_path: str) -> float:
         """Run parallel moving-CV trajectories and return the Jarzynski barrier."""

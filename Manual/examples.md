@@ -524,6 +524,8 @@ free_energies = BlueMoonCalculator(trajectory).calculate(
     use_fixman=False,
     image_order=None,
 )
+# Each BlueMoonResult exposes the analytic path and a uniform plotting grid.
+cv_grid, fep_values = free_energies[0].free_energy(n_points=50)
 works = ConstraintWorkCalculator(trajectory).calculate(
     cv_func=constr_func,
     temperature=298.15,
