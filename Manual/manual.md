@@ -396,15 +396,18 @@ yields one image set per iteration. `ISFSPyGDataLoader` is retained for legacy
 paired data. MACE loaders use the same split with model-specific data.
 
 `Postprocessing.MDTrajectory` takes a binary trajectory path, `indices`, and
-`is_copy`; it exposes columns, atomic numbers, masses, frame/image selection,
-and stacking. `BlueMoonCalculator` consumes a trajectory and selects image
-order, collective-variable values or columns, frame range, temperature, Fixman
-weighting, and final `integral_weights` read from the trajectory or supplied
-explicitly; it does not infer an integration rule. `ConstraintWorkCalculator`
-selects CV values/columns, temperature, frame range, stride, integration rule,
-force sign, and common-protocol tolerance. `VibrationalSpectrumCalculator`
-takes a trajectory and `sample_spacing_fs`; its calculation accepts velocity
-columns, frame range, window, and normalization options. See
+`is_copy`; it reads every appended header/data segment independently and
+exposes per-segment headers, columns, atomic numbers, masses, frame/image
+selection, and stacking. `BlueMoonCalculator` consumes a trajectory and
+selects image order, collective-variable values or columns, frame range,
+temperature, Fixman weighting, and final `integral_weights` read from the
+trajectory or supplied explicitly; it does not infer an integration rule.
+`ConstraintWorkCalculator` selects CV values/columns, temperature, frame
+range, stride, integration rule, force sign, and common-protocol tolerance.
+`VibrationalSpectrumCalculator` takes a trajectory and `sample_spacing_fs`;
+its calculation accepts velocity columns, frame range, window, and
+normalization options. Each calculator returns a list of results, one per
+independent trajectory segment in file order. See
 [post-processing examples](examples.md#postprocessing).
 
 ## Further reference

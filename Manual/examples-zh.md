@@ -506,13 +506,13 @@ print(trajectory.available_columns)
 
 # CMD API 会将最终权重写入 `integral_weights` 列；若轨迹没有该列，
 # 需要显式传入 integral_weights=[...]。
-free_energy = BlueMoonCalculator(trajectory).calculate(
+free_energies = BlueMoonCalculator(trajectory).calculate(
     cv_func=constr_func,
     temperature=298.15,
     use_fixman=False,
     image_order=None,
 )
-work = ConstraintWorkCalculator(trajectory).calculate(
+works = ConstraintWorkCalculator(trajectory).calculate(
     cv_func=constr_func,
     temperature=298.15,
     start=0,
@@ -520,15 +520,17 @@ work = ConstraintWorkCalculator(trajectory).calculate(
     stride=1,
     integration='right',
 )
-spectrum = VibrationalSpectrumCalculator(
+spectra = VibrationalSpectrumCalculator(
     trajectory,
     sample_spacing_fs=10.,
 ).calculate()
 ```
 
-这些计算器可以使用轨迹中已保存的列，也可以使用用户提供的
-collective-variable 数值。帧范围使用 `start`、不包含 `stop` 的终点和正数
-`stride`；完整参数和返回值见源码 docstring。
+每个计算器都返回结果列表，按文件顺序为每个独立的轨迹 segment（batch）给出
+一个结果；即使文件只有一个 segment，也返回列表。这些计算器可以使用轨迹中
+已保存的列，也可以使用用户提供的 collective-variable 数值。帧范围使用
+`start`、不包含 `stop` 的终点和正数 `stride`；完整参数和返回值见源码
+docstring。
 
 ## Links
 

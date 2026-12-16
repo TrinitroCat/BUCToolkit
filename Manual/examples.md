@@ -518,13 +518,13 @@ print(trajectory.available_columns)
 
 # The CMD API stores the final `integral_weights` column. Pass
 # `integral_weights=[...]` explicitly when the trajectory has no such column.
-free_energy = BlueMoonCalculator(trajectory).calculate(
+free_energies = BlueMoonCalculator(trajectory).calculate(
     cv_func=constr_func,
     temperature=298.15,
     use_fixman=False,
     image_order=None,
 )
-work = ConstraintWorkCalculator(trajectory).calculate(
+works = ConstraintWorkCalculator(trajectory).calculate(
     cv_func=constr_func,
     temperature=298.15,
     start=0,
@@ -532,12 +532,14 @@ work = ConstraintWorkCalculator(trajectory).calculate(
     stride=1,
     integration='right',
 )
-spectrum = VibrationalSpectrumCalculator(
+spectra = VibrationalSpectrumCalculator(
     trajectory,
     sample_spacing_fs=10.,
 ).calculate()
 ```
 
+Each calculator returns a list of results, one for every independent trajectory
+segment (batch) in file order, even when the file contains only one segment.
 These calculators can use dumped columns or supplied collective-variable
 values. Frame ranges use `start`, exclusive `stop`, and positive `stride`; the
 complete accepted options and result fields are documented in source

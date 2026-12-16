@@ -9,13 +9,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from os import PathLike
-from typing import Callable, Literal, Sequence
+from typing import Any, Callable, List, Sequence
 
 import numpy as np
 import torch as th
 
 from ._collective_variables import resolve_cv_trajectory
-from .trajectory import MDTrajectory, as_md_trajectory
+from .trajectory import (
+    MDTrajectory,
+    _require_segment_columns,
+    _segment_stack,
+    as_md_trajectory,
+)
 
 
 _KB_EV_PER_K = 8.617333262145e-5
@@ -34,11 +39,12 @@ class BlueMoonResult:
 
 
 class BlueMoonCalculator:
-    """Calculate a Blue-Moon free-energy path from a batched CMD trajectory.
+    """Calculate Blue-Moon free-energy paths from a CMD trajectory file.
 
-    Each structure in the MD batch is interpreted as one constrained image of
+    Each structure in an MD batch is interpreted as one constrained image of
     the same physical system at a different point along a collective-variable
-    path. Frames provide equilibrium samples inside each image/window.
+    path. Frames provide equilibrium samples inside each image/window. Each
+    trajectory segment/batch is independent and is calculated separately.
 
     With BUCToolkit's sign convention and ``require_fixman=True`` outputs, the
     conditional mean-force estimator is
@@ -154,10 +160,11 @@ class BlueMoonCalculator:
             )
         return standard_error
 
-    def calculate(
-            self,
+    @staticmethod
+    def _calculate_segment(
+            segment: dict,
             cv_func: Callable[[th.Tensor], th.Tensor] | None = None,
-            cv_values=None,
+            cv_values: Any = None,
             cv_column: str | None = None,
             temperature: float | None = None,
             use_fixman: bool = True,
@@ -169,9 +176,10 @@ class BlueMoonCalculator:
             reference_image: int | None = None,
             block_size: int | None = None,
     ) -> BlueMoonResult:
-        """Estimate image mean forces and combine them with final weights.
+        """Estimate mean forces and free energy for one trajectory segment.
 
         Args:
+            segment: Per-segment trajectory data mapping.
             cv_func: CV function evaluated on dumped coordinates.
             cv_values: Explicit CV values or fixed per-image CV targets.
             cv_column: Name of a custom dumped CV/target column.
@@ -182,29 +190,26 @@ class BlueMoonCalculator:
             start: First equilibrium frame included.
             stop: Exclusive final frame.
             stride: Positive sampling stride.
-            image_order: Optional permutation defining path order. By default
-                the original batch order is the path order.
+            image_order: Optional permutation defining path order.
             integral_weights: Final image weights for ``sum_i w_i F_i``. When
-                omitted, the trajectory's ``integral_weights`` column is read
-                and must be constant across the selected frames.
+                omitted, the segment's ``integral_weights`` column is read and
+                must be constant across the selected frames.
             reference_image: Optional image whose cumulative free energy is
-                shifted to zero. If ``None``, no shift is applied and
-                ``free_energy[-1]`` is the total integral.
+                shifted to zero.
             block_size: Optional number of selected frames per error-analysis
-                block. Incomplete trailing blocks are discarded.
+                block.
 
         Returns:
-            :class:`BlueMoonResult`. Mean forces have units eV per CV unit and
-            integrated free energies have units eV.
+            :class:`BlueMoonResult` for this segment.
 
         Raises:
             NotImplementedError: If the CV has more than one component.
             ValueError: If no weights are available, the stored weights vary
                 across selected frames, or a weight count is inconsistent.
         """
-        self.trajectory.require_columns('Fc')
+        _require_segment_columns(segment, 'Fc')
         collective_variables = resolve_cv_trajectory(
-            self.trajectory,
+            segment,
             cv_func=cv_func,
             cv_values=cv_values,
             cv_column=cv_column,
@@ -212,8 +217,8 @@ class BlueMoonCalculator:
             stop=stop,
             stride=stride,
         )
-        constraint_forces = self._as_constraint_matrix(
-            self.trajectory.stack('Fc', start=start, stop=stop, stride=stride),
+        constraint_forces = BlueMoonCalculator._as_constraint_matrix(
+            _segment_stack(segment, 'Fc', start=start, stop=stop, stride=stride),
             'Fc',
         )
         if constraint_forces.shape != collective_variables.shape:
@@ -224,7 +229,7 @@ class BlueMoonCalculator:
             )
 
         if use_fixman:
-            self.trajectory.require_columns('G', 'w')
+            _require_segment_columns(segment, 'G', 'w')
             if temperature is None:
                 raise ValueError('`temperature` is required when `use_fixman=True`.')
             temperature = float(temperature)
@@ -232,8 +237,8 @@ class BlueMoonCalculator:
                 raise ValueError(
                     f'`temperature` must be positive and finite, but got {temperature}.'
                 )
-            geometric_force = self._as_constraint_matrix(
-                self.trajectory.stack('G', start=start, stop=stop, stride=stride),
+            geometric_force = BlueMoonCalculator._as_constraint_matrix(
+                _segment_stack(segment, 'G', start=start, stop=stop, stride=stride),
                 'G',
             )
             if geometric_force.shape != constraint_forces.shape:
@@ -242,7 +247,7 @@ class BlueMoonCalculator:
                     f'Fc shape {constraint_forces.shape}.'
                 )
             weights = np.asarray(
-                self.trajectory.stack('w', start=start, stop=stop, stride=stride),
+                _segment_stack(segment, 'w', start=start, stop=stop, stride=stride),
                 dtype=np.float64,
             )
             weights = weights.reshape(weights.shape[0], weights.shape[1], -1)
@@ -293,11 +298,12 @@ class BlueMoonCalculator:
         cv_path = np.sum(
             collective_variables * weights[..., None], axis=0
         ) / weight_sum[:, None]
-        standard_error = self._block_standard_error(
+        standard_error = BlueMoonCalculator._block_standard_error(
             force_samples, weights, block_size
         )
 
-        order = self._validate_image_order(image_order, self.trajectory.n_images)
+        n_images = segment['n_images']
+        order = BlueMoonCalculator._validate_image_order(image_order, n_images)
         cv_path = cv_path[order]
         mean_force = mean_force[order]
         weight_sum = weight_sum[order]
@@ -310,15 +316,16 @@ class BlueMoonCalculator:
                 'collective variable.'
             )
 
+        columns = segment['columns']
         if integral_weights is None:
-            if 'integral_weights' not in self.trajectory.available_columns:
+            if 'integral_weights' not in columns:
                 raise ValueError(
                     'The trajectory has no `integral_weights` column; pass '
                     '`integral_weights` explicitly.'
                 )
             stored_weights = np.asarray(
-                self.trajectory.stack(
-                    'integral_weights', start=start, stop=stop, stride=stride
+                _segment_stack(
+                    segment, 'integral_weights', start=start, stop=stop, stride=stride
                 ),
                 dtype=np.float64,
             )
@@ -348,10 +355,10 @@ class BlueMoonCalculator:
                 integral_weights, dtype=np.float64
             ).reshape(-1)
 
-        if image_weights.size != self.trajectory.n_images:
+        if image_weights.size != n_images:
             raise ValueError(
                 '`integral_weights` must contain one weight per image '
-                f'({self.trajectory.n_images}), but got {image_weights.size}.'
+                f'({n_images}), but got {image_weights.size}.'
             )
         if not np.all(np.isfinite(image_weights)):
             raise ValueError('`integral_weights` must be finite.')
@@ -366,11 +373,11 @@ class BlueMoonCalculator:
                     f'{type(reference_image)}.'
                 )
             if reference_image < 0:
-                reference_image += self.trajectory.n_images
-            if not 0 <= reference_image < self.trajectory.n_images:
+                reference_image += n_images
+            if not 0 <= reference_image < n_images:
                 raise ValueError(
                     f'`reference_image` must index the ordered path of length '
-                    f'{self.trajectory.n_images}, but got {reference_image}.'
+                    f'{n_images}, but got {reference_image}.'
                 )
             free_energy -= free_energy[reference_image]
 
@@ -382,6 +389,74 @@ class BlueMoonCalculator:
             weight_sum=weight_sum,
             free_energy=free_energy,
         )
+
+    def calculate(
+            self,
+            cv_func: Callable[[th.Tensor], th.Tensor] | None = None,
+            cv_values: Any = None,
+            cv_column: str | None = None,
+            temperature: float | None = None,
+            use_fixman: bool = True,
+            start: int = 0,
+            stop: int | None = None,
+            stride: int = 1,
+            image_order: Sequence[int] | np.ndarray | None = None,
+            integral_weights: Sequence[float] | np.ndarray | None = None,
+            reference_image: int | None = None,
+            block_size: int | None = None,
+    ) -> List[BlueMoonResult]:
+        """Estimate image mean forces and combine them with final weights.
+
+        Args:
+            cv_func: CV function evaluated on dumped coordinates.
+            cv_values: Explicit CV values or fixed per-image CV targets.
+            cv_column: Name of a custom dumped CV/target column.
+            temperature: Ensemble temperature in kelvin. Required when
+                ``use_fixman=True`` because ``kB*T*G`` enters the estimator.
+            use_fixman: Use dumped ``G`` and ``w``. If ``False``, calculate
+                ordinary unweighted means of ``Fc``.
+            start: First equilibrium frame included.
+            stop: Exclusive final frame.
+            stride: Positive sampling stride.
+            image_order: Optional permutation defining path order. By default
+                the original batch order is the path order.
+            integral_weights: Final image weights for ``sum_i w_i F_i``. When
+                omitted, the trajectory's ``integral_weights`` column is read
+                and must be constant across the selected frames.
+            reference_image: Optional image whose cumulative free energy is
+                shifted to zero. If ``None``, no shift is applied and
+                ``free_energy[-1]`` is the total integral.
+            block_size: Optional number of selected frames per error-analysis
+                block. Incomplete trailing blocks are discarded.
+
+        Returns:
+            List of :class:`BlueMoonResult`, one for each trajectory segment
+            in file order. Mean forces have units eV per CV unit and
+            integrated free energies have units eV.
+
+        Raises:
+            NotImplementedError: If the CV has more than one component.
+            ValueError: If no weights are available, the stored weights vary
+                across selected frames, or a weight count is inconsistent.
+        """
+        return [
+            self._calculate_segment(
+                segment,
+                cv_func=cv_func,
+                cv_values=cv_values,
+                cv_column=cv_column,
+                temperature=temperature,
+                use_fixman=use_fixman,
+                start=start,
+                stop=stop,
+                stride=stride,
+                image_order=image_order,
+                integral_weights=integral_weights,
+                reference_image=reference_image,
+                block_size=block_size,
+            )
+            for segment in self.trajectory.segments
+        ]
 
 
 __all__ = ['BlueMoonCalculator', 'BlueMoonResult']

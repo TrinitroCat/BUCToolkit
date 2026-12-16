@@ -344,13 +344,15 @@ low-level `Frequency` 计算器接受 `method`、可选 `block_size`、有限差
 产出一个镜像集；`ISFSPyGDataLoader` 仅为旧版成对数据保留。
 
 `Postprocessing.MDTrajectory` 接受二进制轨迹路径、`indices` 和 `is_copy`，
-并提供列名、原子序数、质量、帧/镜像选择和堆叠操作。
+按文件中的 header/data 分段独立读取每个 segment，并提供各段的 header、
+列、原子序数、质量、帧/镜像选择和堆叠操作。
 `BlueMoonCalculator` 接受轨迹，并可选择镜像顺序、collective-variable
 数值或列、帧范围、温度和 Fixman 权重；最终 `integral_weights` 从轨迹列读取
 或显式传入，不再推断积分规则。
 `ConstraintWorkCalculator` 可选择 CV 数值/列、温度、帧范围、stride、积分
 规则、力符号和共同协议容差。`VibrationalSpectrumCalculator` 接受轨迹和
-`sample_spacing_fs`，计算时可指定速度列、帧范围、窗口和归一化选项。参见
+`sample_spacing_fs`，计算时可指定速度列、帧范围、窗口和归一化选项。每个
+计算器按文件顺序返回结果列表，每个独立的轨迹 segment 对应一个结果。参见
 [后处理示例](examples-zh.md#postprocessing)。
 
 ## 进一步参考

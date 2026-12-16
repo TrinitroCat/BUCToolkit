@@ -19,8 +19,8 @@ from BUCToolkit.Postprocessing import (
 KB_EV_PER_K = 8.617333262145e-5
 
 
-def _write_named_md_dump(path, atomic_numbers, **columns):
-    """Write one regular-batch named trajectory for calculator tests."""
+def _write_named_md_segment(dumper, atomic_numbers, columns):
+    """Append one regular-batch named trajectory segment to a dumper."""
     atomic_numbers = np.asarray(atomic_numbers, dtype=np.int64)
     if atomic_numbers.ndim == 1:
         atomic_numbers = atomic_numbers[None, :]
@@ -31,7 +31,6 @@ def _write_named_md_dump(path, atomic_numbers, **columns):
 
     cell = np.zeros((n_batch, 3, 3), dtype=np.float32)
     fixed_mask = np.ones((n_batch, n_atom, 3), dtype=np.float32)
-    dumper = ArrayDumper(path, mode='x')
     dumper.start_from_arrays(
         1, cell, atomic_numbers, fixed_mask,
         names=('cell_vec', 'atomic_numbers', 'fixed_mask'),
@@ -43,6 +42,20 @@ def _write_named_md_dump(path, atomic_numbers, **columns):
     dumper.start_from_arrays(n_frame, *prototypes, names=names)
     for frame in range(n_frame):
         dumper.step(*(np.asarray(columns[name][frame]) for name in names))
+
+
+def _write_named_md_dump(path, atomic_numbers, **columns):
+    """Write one regular-batch named trajectory for calculator tests."""
+    dumper = ArrayDumper(path, mode='x')
+    _write_named_md_segment(dumper, atomic_numbers, columns)
+    dumper.close()
+
+
+def _write_named_md_dump_segments(path, segments):
+    """Write independent regular-batch trajectory segments into one file."""
+    dumper = ArrayDumper(path, mode='x')
+    for atomic_numbers, columns in segments:
+        _write_named_md_segment(dumper, atomic_numbers, columns)
     dumper.close()
 
 
@@ -74,12 +87,14 @@ class PostprocessingTest(unittest.TestCase):
             V=velocities,
         )
         calculator = VibrationalSpectrumCalculator(path, sample_spacing_fs=1.)
-        result = calculator.calculate(
+        results = calculator.calculate(
             window=None,
             n_fft=256,
             max_lag=n_frame,
             detrend=True,
         )
+        self.assertEqual(len(results), 1)
+        result = results[0]
 
         for image, expected_frequency in enumerate(frequencies):
             peak_index = 1 + np.argmax(result.spectrum[image, 1:])
@@ -119,6 +134,112 @@ class PostprocessingTest(unittest.TestCase):
         self.assertEqual(velocities[1].shape, (2, 2, 3))
         self.assertTrue(np.array_equal(trajectory.atomic_numbers[1], (8, 1)))
 
+    def test_trajectory_loader_reads_independent_segments(self):
+        """Appended batches keep their own headers and image layouts."""
+        path = self._path('multi_segment.bin')
+        _write_named_md_dump_segments(path, [
+            (
+                np.asarray(((1,),), dtype=np.int64),
+                {'V': np.arange(9, dtype=np.float32).reshape(3, 1, 1, 3) + 1.},
+            ),
+            (
+                np.asarray(((1, 1), (8, 1)), dtype=np.int64),
+                {'V': np.arange(24, dtype=np.float32).reshape(2, 2, 2, 3) + 1.},
+            ),
+        ])
+        trajectory = MDTrajectory(path)
+        self.assertEqual(len(trajectory), 2)
+        self.assertEqual(len(trajectory.segments), 2)
+        first, second = trajectory.segments
+        self.assertEqual(first['n_frames'], 3)
+        self.assertEqual(first['n_images'], 1)
+        self.assertEqual(second['n_frames'], 2)
+        self.assertEqual(second['n_images'], 2)
+        self.assertEqual(first['atomic_numbers'][0].tolist(), [1])
+        self.assertEqual(second['atomic_numbers'][1].tolist(), [8, 1])
+        self.assertTrue(np.allclose(second['masses'][1], [15.999, 1.008]))
+        self.assertEqual(trajectory.n_images, (1, 2))
+        self.assertEqual(trajectory.n_frames, (3, 2))
+        self.assertEqual(
+            [value.shape for value in trajectory.by_image('V')[0]],
+            [(3, 1, 3)],
+        )
+        self.assertEqual(
+            [value.shape for value in trajectory.by_image('V')[1]],
+            [(2, 2, 3), (2, 2, 3)],
+        )
+
+    def test_calculators_return_one_result_per_segment(self):
+        """Each independent segment is calculated and returned in file order."""
+        path = self._path('multi_segment_calc.bin')
+        segments = []
+        for n_frame, n_images, force, atomic_numbers in (
+                (
+                    6, 1, 1.,
+                    np.asarray(((1,),), dtype=np.int64),
+                ),
+                (
+                    5, 2, 2.,
+                    np.asarray(((1,), (8,)), dtype=np.int64),
+                ),
+        ):
+            target = np.linspace(0., 1., n_frame, dtype=np.float32)
+            coordinates = np.zeros(
+                (n_frame, n_images, 1, 3), dtype=np.float32
+            )
+            coordinates[:, :, 0, 0] = target[:, None]
+            forces = np.zeros((n_frame, n_images, 1), dtype=np.float32)
+            forces[:, :, 0] = force
+            segments.append((
+                atomic_numbers,
+                {
+                    'X': coordinates,
+                    'V': np.ones_like(coordinates),
+                    'Fc': forces,
+                    'integral_weights': np.full(
+                        (n_frame, n_images), 0.5, dtype=np.float32
+                    ),
+                },
+            ))
+        _write_named_md_dump_segments(path, segments)
+
+        work_results = ConstraintWorkCalculator(path).calculate(
+            cv_func=lambda X: X[0, 0].reshape(1),
+            temperature=300.,
+        )
+        self.assertEqual(len(work_results), 2)
+        self.assertEqual(
+            [result.work.shape for result in work_results],
+            [(1,), (2,)],
+        )
+        self.assertEqual(
+            [result.cumulative_work.shape for result in work_results],
+            [(6, 1), (5, 2)],
+        )
+        self.assertTrue(np.allclose(work_results[0].work, [1.]))
+        self.assertTrue(np.allclose(work_results[1].work, [2., 2.]))
+
+        blue_results = BlueMoonCalculator(path).calculate(
+            cv_func=lambda X: X[0, 0].reshape(1),
+            use_fixman=False,
+        )
+        self.assertEqual(len(blue_results), 2)
+        self.assertEqual(
+            [result.mean_force.shape for result in blue_results],
+            [(1, 1), (2, 1)],
+        )
+        self.assertTrue(np.allclose(blue_results[0].free_energy, [0.5]))
+        self.assertTrue(np.allclose(blue_results[1].free_energy, [1., 2.]))
+
+        vib_results = VibrationalSpectrumCalculator(
+            path, sample_spacing_fs=1.
+        ).calculate(remove_center_of_mass=False)
+        self.assertEqual(len(vib_results), 2)
+        self.assertEqual(
+            [result.vacf.shape for result in vib_results],
+            [(1, 6), (2, 5)],
+        )
+
     def test_constraint_work_and_jarzynski_average(self):
         """Right-staged multipliers reproduce analytic work trajectories."""
         n_frame = 5
@@ -137,10 +258,12 @@ class PostprocessingTest(unittest.TestCase):
             Fc=forces,
         )
         temperature = 300.
-        result = ConstraintWorkCalculator(path).calculate(
+        results = ConstraintWorkCalculator(path).calculate(
             cv_func=lambda X: X[0, 0].reshape(1),
             temperature=temperature,
         )
+        self.assertEqual(len(results), 1)
+        result = results[0]
 
         expected_work = np.asarray((1., 2., 3.))
         beta = 1. / (KB_EV_PER_K * temperature)
@@ -179,11 +302,13 @@ class PostprocessingTest(unittest.TestCase):
             integral_weights=image_weights,
         )
         trajectory = MDTrajectory(path)
-        result = BlueMoonCalculator(trajectory).calculate(
+        results = BlueMoonCalculator(trajectory).calculate(
             cv_values=cv_targets,
             temperature=temperature,
             block_size=5,
         )
+        self.assertEqual(len(results), 1)
+        result = results[0]
 
         correction = KB_EV_PER_K * temperature * 0.5
         expected_force = np.asarray((0., 2., 4.)) + correction
@@ -217,11 +342,13 @@ class PostprocessingTest(unittest.TestCase):
             Fc=constraint_forces,
             integral_weights=image_weights,
         )
-        result = BlueMoonCalculator(path).calculate(
+        results = BlueMoonCalculator(path).calculate(
             cv_values=cv_targets,
             use_fixman=False,
             integral_weights=[1., 1., 1.],
         )
+        self.assertEqual(len(results), 1)
+        result = results[0]
         self.assertTrue(np.allclose(result.free_energy, [0., 1., 3.]))
 
     def test_blue_moon_rejects_varying_stored_weights(self):
@@ -280,12 +407,14 @@ class PostprocessingTest(unittest.TestCase):
             w=weights,
             integral_weights=image_weights,
         )
-        result = BlueMoonCalculator(path).calculate(
+        results = BlueMoonCalculator(path).calculate(
             cv_values=cv_targets,
             temperature=temperature,
             start=0,
             block_size=1,
         )
+        self.assertEqual(len(results), 1)
+        result = results[0]
 
         correction = KB_EV_PER_K * temperature * 0.5
         expected_force = np.asarray((2., 4.)) + correction

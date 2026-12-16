@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Reworked post-processing trajectory I/O for multi-batch dump files:
+  `MDTrajectory` now reads every appended header/data segment independently
+  through `read_dump_segments` instead of merging headers, retains each
+  segment's own metadata and columns, and exposes per-segment layout. The
+  three post-processing calculators loop over segments and return one result
+  per independent batch as `List[Result]`, even for a single segment. Removed
+  the pre-release `read_dump_arrays_old` API and inlined the uniform-segment
+  merge into `read_dump_arrays`.
 - Added global `N_BATCH_BLOCK` model-evaluation blocking: `make_block_wrapper`
   composites an ordinary `_BaseWrapper` with independent func/grad splitters
   (`BasicSplitter` and `PygSplitter`) and selects paired or independent blocked
