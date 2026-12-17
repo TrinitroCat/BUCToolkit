@@ -186,8 +186,8 @@ def structure(constants, additions):
             if not positions_match:
                 if generation == 1:
                     warnings.warn(
-                    "VASP initial coordinates differ from the requested structure. 
-                    You can ignore it if you are running a TS search or vibration job, otherwise be careful!", 
+                    "VASP initial coordinates differ from the requested structure. "
+                    "You can ignore it if you are running a TS search or vibration job, otherwise be careful!", 
                     RuntimeWarning
                     )
                 if _bridge.awaiting_update:
