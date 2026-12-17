@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import time
 import uuid
+import warnings
 from abc import ABC, abstractmethod
 from multiprocessing import resource_tracker, shared_memory
 from typing import Any, Sequence
@@ -29,6 +30,7 @@ _PLUGIN_SOURCE = r'''"""Generated BUCToolkit/VASP FIFO bridge."""
 import os
 import select
 import stat
+import warnings
 from multiprocessing import resource_tracker, shared_memory
 import numpy as np
 
@@ -183,7 +185,11 @@ def structure(constants, additions):
                 )
             if not positions_match:
                 if generation == 1:
-                    raise RuntimeError("VASP initial coordinates differ from the requested structure")
+                    warnings.warn(
+                    "VASP initial coordinates differ from the requested structure. 
+                    You can ignore it if you are running a TS search or vibration job, otherwise be careful!", 
+                    RuntimeWarning
+                    )
                 if _bridge.awaiting_update:
                     raise RuntimeError("VASP coordinates did not reach the requested structure")
                 # Apply the shortest periodic displacement, not a full-cell jump.
@@ -954,10 +960,11 @@ class VASP_PluginModel(_BaseWrapper):
             ) from exc
         tolerances = 1.e-7 + self.position_tolerance * np.abs(poscar_positions)
         if not np.all(np.abs(displacement) <= tolerances):
-            raise ValueError(
+            warnings.warn(
                 "The initial coordinates do not match VASP POSCAR within "
                 f"a relative tolerance of {self.position_tolerance:g} after "
-                "periodic wrapping"
+                "periodic wrapping",
+                RuntimeWarning,
             )
         if cell is not None and not np.allclose(
                 cell,
