@@ -54,6 +54,45 @@ def _prepare_joint_state(wrapper, X, cells, batch_indices=None) -> th.Tensor:
     return joint_X
 
 
+def _initialize_wrapper(
+        wrapper: _CellOptTest,
+        X: th.Tensor,
+        cells: th.Tensor,
+        batch_indices: None | list[int] | tuple[int, ...] | th.Tensor = None,
+) -> th.Tensor:
+    """
+    Prepare the joint state and initialize the wrapper through the normal path.
+
+    Args:
+        wrapper: Wrapper whose joint tensors are prepared before initialization.
+        X: Coordinates of the batch.
+        cells: Cell vectors of the batch.
+        batch_indices: Optional split points for an irregular batch.
+
+    Returns:
+        The prepared joint coordinates.
+    """
+    joint_X = _prepare_joint_state(wrapper, X, cells, batch_indices)
+    # The base `run` sets this before calling the wrapper's `initialize`.
+    wrapper._opt.n_true_batch = wrapper.n_batch
+    wrapper.initialize(
+        func=lambda X_, cells_: th.zeros(
+            X_.shape[0], dtype=X_.dtype, device=X_.device),
+        X=X,
+        grad_func=lambda X_, cells_: (
+            th.zeros_like(X_), th.zeros_like(cells_)),
+        func_args=(),
+        func_kwargs={},
+        grad_func_args=(),
+        grad_func_kwargs={},
+        is_grad_func_contain_y=False,
+        require_grad=False,
+        atom_masks=th.ones_like(X),
+        batch_indices=batch_indices,
+    )
+    return joint_X
+
+
 def _symmetric_stress(n_batch: int) -> th.Tensor:
     """Return a symmetric, structure-dependent stress tensor."""
     stresses = []
@@ -128,9 +167,8 @@ class ConversionSelectionTest(unittest.TestCase):
             dump_quantities=('Energy', 'X', 'Cell'),
             log_quantities=('Energy', 'X', 'Cell'),
         )
-        joint_X = _prepare_joint_state(wrapper, X, cells)
+        joint_X = _initialize_wrapper(wrapper, X, cells)
 
-        wrapper._opt.register_extra_print_vars(Cell=th.zeros((1, 3, 3)))
         log_names = tuple(wrapper._opt.get_log_vars())
         log_values = []
         for name in log_names:
@@ -145,7 +183,6 @@ class ConversionSelectionTest(unittest.TestCase):
         logged_cell = converted[4 + log_names.index('Cell')]
         self.assertTrue(th.allclose(logged_cell, cells, atol=1e-5, rtol=1e-5))
 
-        wrapper._opt.register_extra_dump_vars(Cell=th.zeros((1, 3, 3)))
         dump_names = tuple(wrapper._opt.get_dump_vars())
         dump_arrays = []
         for name in dump_names:
@@ -449,7 +486,7 @@ class CudaConversionTest(unittest.TestCase):
         wrapper = _make_wrapper(device='cuda')
         X = _atomic_coordinates().to('cuda')
         cells = _triclinic_cell(1).to('cuda')
-        joint_X = _prepare_joint_state(wrapper, X, cells)
+        joint_X = _initialize_wrapper(wrapper, X, cells)
         names = tuple(wrapper._opt.get_log_vars())
         cpu_joint_X = joint_X.detach().to('cpu')
         cpu_joint_grad = th.ones_like(cpu_joint_X)
@@ -461,7 +498,6 @@ class CudaConversionTest(unittest.TestCase):
                 values.append(cpu_joint_grad)
             else:
                 values.append(th.zeros(1))
-        wrapper._force_eps = None
         converted = wrapper._convert_print_items(
             (None, 0, [False], 0.0, *values))
         self.assertEqual(

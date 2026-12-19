@@ -1682,7 +1682,7 @@ class MainTest(unittest.TestCase):
             # KrylovNewton
             kn = KrylovNewton(
                 TS_E_THRESHOLD, TS_F_THRESHOLD, 0.01, TS_X_THRESHOLD,
-                ts_maxiter, 10, 0.05, steplength_sheme='trust_region',
+                ts_maxiter, 10, 0.5, steplength_sheme='trust_region',
                 device=dtp, verbose=0
             )
             updater.initialize(); kn.set_batch_updater(updater)
@@ -1704,7 +1704,7 @@ class MainTest(unittest.TestCase):
             # KrylovDynamics
             kd = KrylovDynamics(
                 TS_E_THRESHOLD, TS_F_THRESHOLD, 0.01, TS_X_THRESHOLD,
-                ts_maxiter, 30, 0.1,
+                ts_maxiter, 30, 2.,
                 device=dtp, verbose=0
             )
             updater.initialize(); kd.set_batch_updater(updater)

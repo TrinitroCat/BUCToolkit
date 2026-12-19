@@ -367,6 +367,136 @@ class _KrylovBase(_BaseOpt):
         self._line_search.STORE_Y = energies
         self._line_search.STORE_GRAD = gradients
 
+    def _modified_spectra(
+            self,
+            eigenval: th.Tensor,
+            batch_tensor: th.Tensor,
+    ) -> th.Tensor:
+        """Return the modified spectrum of the resolved Krylov modes.
+
+        ``spectra_cut_off`` is a characteristic curvature scale, not an
+        admissible interval for correctly signed Ritz values. Wrong-sign
+        modes are replaced by ``±spectra_cut_off``; correctly signed modes
+        that are too close to zero are held at the configured near-zero
+        thresholds; all other correctly signed Ritz values pass through
+        unchanged.
+
+        Args:
+            eigenval: Raw Ritz values with shape ``(n_active, n_mode)``.
+            batch_tensor: Atom counts of the active structures with shape
+                ``(n_active,)``.
+
+        Returns:
+            Modified spectrum with shape
+            ``(n_active, morse_index + extra_krylov_dim)``.
+        """
+        morse_index = self._morse_index
+        extra = self._extra_krylov_dim
+        max_pos_eigenval = eigenval[:, morse_index:].amax(dim=1)
+        # Legacy characteristic scale of the model spectrum, retained as the
+        # replacement magnitude for wrong-sign Ritz values only.
+        spectra_cut_off = (
+            morse_index * eigenval[:, 0].abs()
+            + extra * max_pos_eigenval
+            + batch_tensor - morse_index - extra
+        ) / batch_tensor
+        spectra_cut_off = spectra_cut_off.unsqueeze(-1)
+        eig_thres_neg = th.as_tensor(
+            self.neg_spectra_cutoff, dtype=eigenval.dtype, device=eigenval.device,
+        )
+        eig_thres_pos = th.as_tensor(
+            self.pos_spectra_cutoff, dtype=eigenval.dtype, device=eigenval.device,
+        )
+        spectra = th.zeros_like(eigenval[:, :morse_index + extra])
+        if morse_index > 0:
+            raw_neg = eigenval[:, :morse_index]
+            neg_target = th.minimum(-spectra_cut_off, eig_thres_neg)
+            spectra[:, :morse_index] = th.where(
+                raw_neg > 0.,
+                neg_target.expand_as(raw_neg),
+                raw_neg.clamp(max=eig_thres_neg),
+            )
+        if extra > 0:
+            raw_pos = eigenval[:, morse_index:morse_index + extra]
+            pos_target = th.maximum(spectra_cut_off, eig_thres_pos)
+            spectra[:, morse_index:] = th.where(
+                raw_pos < 0.,
+                pos_target.expand_as(raw_pos),
+                raw_pos.clamp(min=eig_thres_pos),
+            )
+        return spectra
+
+    def _estimate_complement_curvature(
+            self,
+            eigenval: th.Tensor,
+            eigenvec: th.Tensor,
+            complement: th.Tensor,
+            batch_scatter: th.Tensor,
+            n_local_batch: int,
+    ) -> th.Tensor:
+        """Estimate the unresolved-complement curvature from the Ritz modes.
+
+        The complement gradient is orthogonal to the resolved Ritz subspace
+        ``Q_res = [q_1, ..., q_{m+extra}]`` by construction. Projecting it on
+        the remaining Ritz subspace gives its best low-rank approximation.
+        Because the Lanczos Ritz basis satisfies ``Q^T H Q = diag(theta)``,
+        the weighted average of the remaining Ritz values is the exact
+        Rayleigh quotient of that projection, and is the exact directional
+        curvature when the complement gradient lies in the remaining
+        subspace.
+
+        Args:
+            eigenval: Raw Ritz values with shape ``(n_active, n_mode)``.
+            eigenvec: Ritz vectors with shape ``(n_mode, n_atom, 3)``.
+            complement: Complement gradient with shape ``(1, n_atom, 3)``.
+            batch_scatter: Atom-to-structure indices with shape ``(n_atom,)``.
+            n_local_batch: Number of active structures.
+
+        Returns:
+            Complement curvature with shape ``(n_local_batch, 1)``. When no
+            valid low-rank projection exists, the conservative value
+            ``max_k theta_k`` over the positive-side Ritz values is returned
+            (or ``1.0`` when no positive Ritz value is available).
+        """
+        morse_index = self._morse_index
+        resolved = morse_index + self._extra_krylov_dim
+        max_pos_eigenval = (
+            eigenval[:, morse_index:].amax(dim=1)
+            if eigenval.shape[1] > morse_index
+            else th.ones(
+                eigenval.shape[0], dtype=eigenval.dtype, device=eigenval.device,
+            )
+        )
+        fallback = th.where(
+            th.isfinite(max_pos_eigenval) & (max_pos_eigenval > 0.),
+            max_pos_eigenval,
+            th.ones_like(max_pos_eigenval),
+        )
+        if eigenvec.shape[0] <= resolved or eigenval.shape[1] <= resolved:
+            return fallback.reshape(n_local_batch, 1)
+
+        remaining_vec = eigenvec[resolved:]
+        remaining_val = eigenval[:, resolved:]
+        coeff = index_ops.index_reduce(
+            th.sum(remaining_vec * complement, dim=-1),
+            batch_scatter,
+            dim=1,
+            out_size=n_local_batch,
+        )
+        # Normalize before squaring so the weighted average remains stable in
+        # the caller's dtype without an extra precision conversion.
+        scale = coeff.abs().amax(dim=0)
+        has_support = th.isfinite(scale) & (scale > 0.)
+        safe_scale = th.where(has_support, scale, th.ones_like(scale))
+        scaled_coeff = coeff / safe_scale.unsqueeze(0)
+        weights = scaled_coeff * scaled_coeff
+        weight_sum = weights.sum(dim=0)
+        weight_sum_safe = th.where(has_support, weight_sum, th.ones_like(weight_sum))
+        weighted_value = (weights * remaining_val.transpose(0, 1)).sum(dim=0)
+        curvature = weighted_value / weight_sum_safe
+        is_valid = has_support & th.isfinite(curvature) & (curvature > 0.)
+        return th.where(is_valid, curvature, fallback).reshape(n_local_batch, 1)
+
     def _update_eigen_batches(
             self,
             select_indices: th.Tensor,
@@ -644,49 +774,11 @@ class KrylovNewton(_KrylovBase):
         eigenval = self._eigenval
         eigenvec = self._eigenvec
 
-        # `spectra_cut_off` is deliberately a cheap curvature scale, not a
-        # rigorous bound on the omitted Hessian spectrum.  For a structure
-        # with n atoms it evaluates
-        #
-        #   (m * |lambda_min| + q * lambda_max + (n - m - q) * 1) / n,
-        #
-        # where m is the Morse index and q is the number of explicitly kept
-        # positive modes. Lanczos converges from both spectral edges, so the
-        # lowest Ritz value is a useful scale for the m unstable modes and the
-        # largest Ritz value above the Morse subspace is a cheap positive-edge
-        # estimate for the q retained modes. The unresolved modes keep the
-        # algorithm's unit-curvature model. Atom-count averaging, rather than a
-        # Cartesian-degree average, intentionally preserves the legacy scale.
-        # `amax` over all columns above the Morse subspace finds the resolved
-        # positive edge even when unequal Krylov dimensions leave zero padding
-        # at the right side of a batch row.
-        max_pos_eigenval = eigenval[:, morse_index:].amax(dim=1)
-        spectra_cut_off = (
-            morse_index * eigenval[:, 0].abs()
-            + extra * max_pos_eigenval
-            + batch_tensor - morse_index - extra
-        ) / batch_tensor
-        spectra_cut_off.unsqueeze_(-1)
-        eig_thres_neg = th.as_tensor(
-            self.neg_spectra_cutoff, dtype=X.dtype, device=X.device,
-        )
-        eig_thres_pos = th.as_tensor(
-            self.pos_spectra_cutoff, dtype=X.dtype, device=X.device,
-        )
-        # Enforce the requested saddle signature: unstable modes stay negative
-        # and all retained complement modes stay positive. The upper negative
-        # bound prevents one extreme mode from dominating the Newton solve.
-        spectra = th.zeros_like(eigenval[:, :morse_index + extra])
-        spectra[:, :morse_index] = eigenval[:, :morse_index].clamp(
-            -spectra_cut_off, eig_thres_neg,
-        )
-        spectra[:, morse_index:] = eigenval[
-            :, morse_index:morse_index + extra
-        ].clamp(eig_thres_pos, None)
+        spectra = self._modified_spectra(eigenval, batch_tensor)
 
         # Split the gradient into the resolved Ritz subspace and its orthogonal
-        # complement. The latter uses unit curvature because no Hessian
-        # information is available there.
+        # complement. The complement is modeled with the Rayleigh quotient
+        # estimated from the Ritz modes outside the resolved subspace.
         eigenvec_cut = eigenvec[:morse_index + extra]
         projected_gradient = index_ops.index_reduce(
             th.sum(eigenvec_cut * g, dim=-1),
@@ -710,30 +802,42 @@ class KrylovNewton(_KrylovBase):
             dim=-1,
             keepdim=True,
         )
+        comp_curvature = self._estimate_complement_curvature(
+            eigenval, eigenvec, complement, batch_scatter, n_local_batch,
+        )
 
         if self.steplength_sheme == 'trust_region':
-            # mu shifts both the resolved spectrum and the unit-curvature
-            # complement so the combined step satisfies the current radius.
+            # Treat the complement as one virtual diagonal mode with curvature
+            # `comp_curvature` and gradient norm ||g_comp||. The existing
+            # diagonal trust-region solver then applies the same shift to it
+            # as to the resolved Ritz modes.
+            complement_norm = complement_square[0].sqrt()
+            vg_augmented = th.cat(
+                (projected_gradient, complement_norm.transpose(0, 1)),
+                dim=0,
+            )
+            spectra_augmented = th.cat((spectra, comp_curvature), dim=1)
             mu = self._diag_trust_region(
-                projected_gradient,
-                spectra,
-                complement_square[0],
+                vg_augmented,
+                spectra_augmented,
+                th.zeros_like(complement_norm),
                 self._delta2,
             )
             spectra_inv = (
                 spectra + mu * spectra.reciprocal()
             ).reciprocal_()
             complement_step = (
-                (mu + 1.)
-                .reciprocal_()
+                (comp_curvature / (comp_curvature.square() + mu))
                 .index_select(0, batch_scatter)
                 .unsqueeze(0)
             )
         else:
             mu = None
             spectra_inv = spectra.reciprocal()
-            complement_step = th.ones(
-                (), dtype=X.dtype, device=X.device,
+            complement_step = (
+                comp_curvature.reciprocal()
+                .index_select(0, batch_scatter)
+                .unsqueeze(0)
             )
 
         # Reconstruct the spectral Newton component in Cartesian coordinates,
@@ -803,13 +907,10 @@ class KrylovNewton(_KrylovBase):
                 keepdim=True,
             ).sqrt_()
             residual_norm = (
-                th.einsum(
-                    'bk,bk,bk->b',
-                    mu / (spectra ** 2 + mu),
-                    projected_gradient.T,
-                    projected_gradient.T,
-                ).unsqueeze(-1)
-                + (mu / (1. + mu)) ** 2 * complement_square[0]
+                (
+                    (mu / (spectra_augmented ** 2 + mu)) ** 2
+                    * vg_augmented.transpose(0, 1) ** 2
+                ).sum(dim=1, keepdim=True)
             ).sqrt_().reshape(1, -1, 1)
             predicted_gradient_descent = gradient_norm - residual_norm
         else:
@@ -1084,41 +1185,12 @@ class KrylovDynamics(_KrylovBase):
         eigenval = self._eigenval
         eigenvec = self._eigenvec
 
-        # Use the same deliberately coarse cutoff as KrylovNewton:
-        #
-        #   (m * |lambda_min| + q * lambda_max + (n - m - q) * 1) / n.
-        #
-        # The two Ritz edge values represent the retained unstable and positive
-        # modes, while omitted modes retain unit curvature. This is only a
-        # low-cost per-structure scale for clipping the modified spectrum, not
-        # a claim that the interior spectrum has been reconstructed. Lanczos'
-        # two-sided edge convergence makes `amax` above the Morse subspace a
-        # reasonable positive-edge estimate, and it cannot be displaced by the
-        # trailing zero padding used for unequal effective Krylov dimensions.
-        max_pos_eigenval = eigenval[:, morse_index:].amax(dim=1)
-        spectra_cut_off = (
-            morse_index * eigenval[:, 0].abs()
-            + extra * max_pos_eigenval
-            + batch_tensor - morse_index - extra
-        ) / batch_tensor
-        spectra_cut_off.unsqueeze_(-1)
-        eig_thres_neg = th.as_tensor(
-            self.neg_spectra_cutoff, dtype=X.dtype, device=X.device,
-        )
-        eig_thres_pos = th.as_tensor(
-            self.pos_spectra_cutoff, dtype=X.dtype, device=X.device,
-        )
-        spectra = th.zeros_like(eigenval[:, :morse_index + extra])
-        spectra[:, :morse_index] = eigenval[:, :morse_index].clamp(
-            -spectra_cut_off, eig_thres_neg,
-        )
-        spectra[:, morse_index:] = eigenval[
-            :, morse_index:morse_index + extra
-        ].clamp(eig_thres_pos, spectra_cut_off)
+        spectra = self._modified_spectra(eigenval, batch_tensor)
         spectra_inv = spectra.reciprocal()
 
         # Apply the inverse modified spectrum only in the resolved Ritz
-        # subspace. The unresolved orthogonal component keeps unit response.
+        # subspace. The complement is modeled with the curvature estimated
+        # from the remaining Ritz modes.
         eigenvec_cut = eigenvec[:morse_index + extra]
         projected_gradient = index_ops.index_reduce(
             th.sum(eigenvec_cut * g, dim=-1),
@@ -1131,14 +1203,22 @@ class KrylovDynamics(_KrylovBase):
             eigenvec_cut,
             projected_gradient.index_select(1, batch_scatter),
         )
+        comp_curvature = self._estimate_complement_curvature(
+            eigenval, eigenvec, complement, batch_scatter, n_local_batch,
+        )
+        complement_step = (
+            comp_curvature.reciprocal()
+            .index_select(0, batch_scatter)
+            .unsqueeze(0)
+        )
         tangent = th.einsum(
             'kad,ak,ka->ad',
             eigenvec_cut,
             spectra_inv.index_select(0, batch_scatter),
             projected_gradient.index_select(1, batch_scatter),
         ).unsqueeze(0)
-        effective_force = th.add(
-            tangent, complement,
+        effective_force = th.addcmul(
+            tangent, complement, complement_step,
         ).neg_().mul(atom_masks)
         force_norm = th.sum(
             index_ops.index_inner_product(

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Fixed `KrylovNewton`/`KrylovDynamics` spectral modification so
+  `spectra_cut_off` is used only as the replacement magnitude for wrong-sign
+  Ritz values, while correctly signed normal values pass through unchanged and
+  near-zero values keep the configured sign guards. Both methods now share the
+  same modified spectrum.
+- Added a Krylov-spectrum estimate of the unresolved-complement curvature
+  (weighted Rayleigh quotient of the complement gradient projected onto the
+  Ritz modes outside the resolved subspace) and used it in the Krylov
+  trust-region and FIRE complement steps instead of a hard-coded unit curvature.
 - Added a forward-difference `FiniteDiffHVP` scheme with cached center
   evaluations; `FindEigen`, `FindMinEigen`, `Dimer`, `KrylovNewton`, and
   `KrylovDynamics` now use it and accept `hvp_algo='center'|'forward'`. The
