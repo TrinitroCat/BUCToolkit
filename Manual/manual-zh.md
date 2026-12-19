@@ -303,7 +303,7 @@ PyTorch 自动梯度上下文。
 
 共同 `run` 参数为 `func`、`X`、`Element_list`、可选 `Cell_vector`、
 `V_init`、`grad_func`、函数参数/关键字参数、`is_grad_func_contain_y`、
-`require_grad`、`batch_indices`、`fixed_atom_tensor` 和
+`require_grad`、`batch_scatter`、`fixed_atom_tensor` 和
 `move_to_center_freq`。参见[low-level MD](examples-zh.md#low-level-md)。
 
 ### 优化：`CG`、`FIRE`、`QN`
@@ -313,7 +313,7 @@ PyTorch 自动梯度上下文。
 `linesearch_factor`、`steplength`、`use_bb`、`output_file`、`device`、
 `verbose`、`dump_quantities` 和 `log_quantities`。`FIRE` 改用 `alpha`、
 `alpha_fac`、`fac_inc`、`fac_dec`、`N_min`。共同 `run` 还接受
-`output_grad`、`fixed_atom_tensor` 和 `batch_indices`。参见
+`output_grad`、`fixed_atom_tensor` 和 `batch_scatter`。参见
 [low-level 优化](examples-zh.md#low-level-optimization)。
 
 `CellOpt` 可包装上述优化器并联合优化笛卡尔坐标与晶胞。使用时定义一个子类，
@@ -321,7 +321,7 @@ PyTorch 自动梯度上下文。
 `class CellCG(CellOpt): _opt_cls = CG`）。其 `run` 接受
 `func(X, cells, ...)` 与 `grad_func(X, cells, ...) -> (Cartesian gradient,
 stress)`，并接受 `cell_vectors`、`fixed_atom_tensor`、`fixed_cell_tensor`
-（共享 `(3, 3)` 或逐结构 `(n_structure, 3, 3)`）和 `batch_indices`；
+（共享 `(3, 3)` 或逐结构 `(n_structure, 3, 3)`）和 `batch_scatter`；
 `Cell` 与 `Stress` 可作为 `dump_quantities`/`log_quantities` 的名称。应力约定为
 `sigma = -(1/V) dE/deps`，其中 `cells' = cells (I + eps)`、`X' = X (I + eps)`
 （保持分数坐标不变，`V = det(cells)`，对称应力且压缩为正）；由于坐标随晶胞
@@ -350,7 +350,7 @@ low-level `Frequency` 计算器接受 `method`、可选 `block_size`、有限差
 `temperature_scheme`、`temperature_update_freq`、
 `temperature_scheme_param`、`coordinate_update_param`、输出/设备/详细程度
 参数以及 dump/log 字段选择。`run` 使用共享能量函数协议，并接受 `X`、
-`Element_list`、可选 `Cell_vector`、`V_init`、`batch_indices` 和
+`Element_list`、可选 `Cell_vector`、`V_init`、`batch_scatter` 和
 `fixed_atom_tensor`。参见[low-level MC](examples-zh.md#low-level-mc)。
 
 ### 数据和后处理辅助函数

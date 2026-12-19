@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added a forward-difference `FiniteDiffHVP` scheme with cached center
+  evaluations; `FindEigen`, `FindMinEigen`, `Dimer`, `KrylovNewton`, and
+  `KrylovDynamics` now use it and accept `hvp_algo='center'|'forward'`.
 - Added `CellOpt` (`BUCToolkit.BatchOptim.CellOpt`) for joint coordinate and
   cell optimization around existing `_BaseOpt` optimizers. It exposes `Cell`
   and `Stress` as dump/log quantities, accepts shared or per-structure

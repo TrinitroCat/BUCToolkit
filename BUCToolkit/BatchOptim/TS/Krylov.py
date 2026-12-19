@@ -19,7 +19,7 @@ from BUCToolkit.BatchOptim._BaseOpt import _BaseOpt
 from BUCToolkit.BatchOptim.TS._eigen_solver import FindEigen
 from BUCToolkit.utils import index_ops
 from BUCToolkit.utils.exceptions import IterationStuckError
-from BUCToolkit.utils.grad_functions import fin_diff_hvp
+from BUCToolkit.utils.grad_functions import FiniteDiffHVP
 
 
 class _KrylovBase(_BaseOpt):
@@ -50,6 +50,7 @@ class _KrylovBase(_BaseOpt):
             pos_spectra_cutoff: float = 0.1,
             dump_quantities: Tuple[str, ...] | List[str] = ('Energy', 'X', 'Force'),
             log_quantities: Tuple[str, ...] | List[str] = ('Energy', 'E_diff', 'F_eps', 'X', 'X_grad'),
+            hvp_algo: Literal['center', 'forward'] = 'center',
     ) -> None:
         self.Torque_thres = abs(float(Torque_thres))
         self.Eigen_thres = abs(float(Eigen_thres))
@@ -60,6 +61,7 @@ class _KrylovBase(_BaseOpt):
             )
         self.maxiter_eig = maxiter_eig
         self.dx = float(dx)
+        self.hvp_algo = hvp_algo
         self._morse_index = int(morse_index)
         if self._morse_index < 0:
             raise ValueError(f'Morse index should be positive, but got {self._morse_index}.')
@@ -97,12 +99,14 @@ class _KrylovBase(_BaseOpt):
             self.device,
             self.verbose,
             _hold_samples=True,
+            hvp_algo=hvp_algo,
         )
 
         self._X_diff_init: th.Tensor | None = None
         self._extra_krylov_dim = 1
         self._func: Callable | None = None
         self._grad_func: Callable | None = None
+        self._hvp_solver: FiniteDiffHVP | None = None
         self._is_grad_func_contain_y: bool | None = None
         self._require_grad: bool | None = None
         self.eigenval: th.Tensor | None = None
@@ -185,6 +189,7 @@ class _KrylovBase(_BaseOpt):
 
         self._X_diff_init = X_diff
         self._extra_krylov_dim = extra_krylov_dim
+        self._hvp_solver = FiniteDiffHVP(algo=self.hvp_algo, delta=self.dx)
         try:
             return super().run(
                 func=func,
@@ -391,6 +396,7 @@ class KrylovNewton(_KrylovBase):
             pos_spectra_cutoff: float = 0.01,
             dump_quantities: Tuple[str, ...] | List[str] = ('Energy', 'X', 'Force'),
             log_quantities: Tuple[str, ...] | List[str] = ('Energy', 'E_diff', 'F_eps', 'X', 'X_grad'),
+            hvp_algo: Literal['center', 'forward'] = 'center',
     ) -> None:
         super().__init__(
             'KrylovNewton',
@@ -409,7 +415,8 @@ class KrylovNewton(_KrylovBase):
             neg_spectra_cutoff=neg_spectra_cutoff,
             pos_spectra_cutoff=pos_spectra_cutoff,
             dump_quantities=dump_quantities,
-            log_quantities=log_quantities
+            log_quantities=log_quantities,
+            hvp_algo=hvp_algo
         )
         self.steplength_sheme = steplength_sheme
         self._trust_reg_rad_max = 5. * self.steplength
@@ -575,7 +582,7 @@ class KrylovNewton(_KrylovBase):
             atom_masks: th.Tensor,
     ) -> th.Tensor:
         """Run the original directional Newton step estimate."""
-        _, _, Hp = fin_diff_hvp(
+        _, _, Hp = self._hvp_solver.fin_diff_hvp(
             self._func,
             self.s.func_args,
             self.s.func_kwargs,
@@ -587,7 +594,6 @@ class KrylovNewton(_KrylovBase):
             batch_scatter,
             is_g_contain_y=self._is_grad_func_contain_y,
             require_grad=self._require_grad,
-            delta=self.dx,
         )
         Hp.mul_(atom_masks)
         gp = index_ops.index_inner_product(
@@ -960,6 +966,7 @@ class KrylovDynamics(_KrylovBase):
             N_min: int = 5,
             dump_quantities: Tuple[str, ...] | List[str] = ('Energy', 'X', 'Force'),
             log_quantities: Tuple[str, ...] | List[str] = ('Energy', 'E_diff', 'F_eps', 'X', 'X_grad'),
+            hvp_algo: Literal['center', 'forward'] = 'center',
     ) -> None:
         super().__init__(
             'KrylovDynamics',
@@ -978,7 +985,8 @@ class KrylovDynamics(_KrylovBase):
             neg_spectra_cutoff=neg_spectra_cutoff,
             pos_spectra_cutoff=pos_spectra_cutoff,
             dump_quantities=dump_quantities,
-            log_quantities=log_quantities
+            log_quantities=log_quantities,
+            hvp_algo=hvp_algo
         )
         self.max_steplength = float(steplength) * 5.
         self.alpha = float(alpha)

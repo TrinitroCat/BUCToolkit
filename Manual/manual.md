@@ -347,7 +347,7 @@ the estimated floor.
 
 The common `run` parameters are `func`, `X`, `Element_list`, optional
 `Cell_vector`, `V_init`, `grad_func`, function argument/keyword collections,
-`is_grad_func_contain_y`, `require_grad`, `batch_indices`,
+`is_grad_func_contain_y`, `require_grad`, `batch_scatter`,
 `fixed_atom_tensor`, and `move_to_center_freq`. See [low-level MD](examples.md#low-level-md).
 
 ### Optimization: `CG`, `FIRE`, `QN`
@@ -358,7 +358,7 @@ The shared constructor options are `iter_scheme`, `E_threshold`,
 `output_file`, `device`, `verbose`, `dump_quantities`, and `log_quantities`.
 `FIRE` instead uses `alpha`, `alpha_fac`, `fac_inc`, `fac_dec`, and `N_min`.
 The common `run` call adds `output_grad`, `fixed_atom_tensor`, and
-`batch_indices`. See [low-level optimization](examples.md#low-level-optimization).
+`batch_scatter`. See [low-level optimization](examples.md#low-level-optimization).
 
 `CellOpt` wraps one of these optimizers to optimize Cartesian coordinates and
 the cell jointly. Use a subclass with `_opt_cls` set to the wrapped optimizer
@@ -366,7 +366,7 @@ class (for example `class CellCG(CellOpt): _opt_cls = CG`). Its `run` accepts
 `func(X, cells, ...)` and `grad_func(X, cells, ...) -> (Cartesian gradient,
 stress)`, together with `cell_vectors`, `fixed_atom_tensor`,
 `fixed_cell_tensor` (shared `(3, 3)` or per-structure `(n_structure, 3, 3)`),
-and `batch_indices`; `Cell` and `Stress` are valid `dump_quantities` and
+and `batch_scatter`; `Cell` and `Stress` are valid `dump_quantities` and
 `log_quantities` names. The stress convention is `sigma = -(1/V) dE/deps` with
 `cells' = cells (I + eps)` and `X' = X (I + eps)` at fixed fractional coordinates
 (`V = det(cells)`, symmetric stress positive under compression); because
@@ -399,7 +399,7 @@ frequency analysis](examples.md#low-level-frequency-analysis).
 `temperature_scheme_param`, `coordinate_update_param`, output/device/verbosity
 options, and dump/log quantity selections. Its `run` call uses the shared
 energy protocol and accepts `X`, `Element_list`, optional `Cell_vector`,
-`V_init`, `batch_indices`, and `fixed_atom_tensor`. See [low-level MC](examples.md#low-level-mc).
+`V_init`, `batch_scatter`, and `fixed_atom_tensor`. See [low-level MC](examples.md#low-level-mc).
 
 ### Data and post-processing helpers
 

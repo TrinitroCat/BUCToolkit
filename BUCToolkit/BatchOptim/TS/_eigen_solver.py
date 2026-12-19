@@ -23,7 +23,7 @@ from BUCToolkit.utils._print_formatter import (
     STRING_ARRAY_FORMAT,
 )
 from BUCToolkit.utils import index_ops
-from BUCToolkit.utils.grad_functions import fin_diff_hvp
+from BUCToolkit.utils.grad_functions import FiniteDiffHVP
 from BUCToolkit.utils.function_utils import preload_func
 from BUCToolkit.utils.setup_loggers import has_any_handler, clear_all_handlers
 from BUCToolkit.Bases.BaseMotion import BaseMotion, FLOAT_TYPE
@@ -46,6 +46,7 @@ class FindEigen(BaseMotion):
             device: str | th.device = 'cpu',
             verbose: int = 2,
             _hold_samples: bool = False,
+            hvp_algo: Literal['center', 'forward'] = 'center',
     ):
         """
 
@@ -57,6 +58,7 @@ class FindEigen(BaseMotion):
             device: the device on which the computation runs.
             verbose: the verbosity level.
             _hold_samples: whether to hold samples during optimization. if True, samples will not be removed even they have converged.
+            hvp_algo: the finite difference HVP scheme, 'center' or 'forward'.
         """
 
         warnings.filterwarnings('always')
@@ -73,6 +75,7 @@ class FindEigen(BaseMotion):
         self.subspace_maxdim = self.maxiter_lanczos
 
         self._hold_samples = _hold_samples
+        self.hvp_algo = hvp_algo
 
         # logger
         super().__init__()
@@ -233,7 +236,8 @@ class FindEigen(BaseMotion):
         # MAIN LOOP
         # X (1, n_batch * n_atom, n_dim)
         func_args_, func_kwargs_, grad_func_args_, grad_func_kwargs_ = func_args, func_kwargs, grad_func_args, grad_func_kwargs
-        y, g, Hv = fin_diff_hvp(
+        hvp_solver = FiniteDiffHVP(algo=self.hvp_algo, delta=self.dx)
+        y, g, Hv = hvp_solver.fin_diff_hvp(
             func,
             func_args_,
             func_kwargs_,
@@ -245,7 +249,6 @@ class FindEigen(BaseMotion):
             self.batch_scatter,
             is_g_contain_y=is_grad_func_contain_y,
             require_grad=require_grad,
-            delta=self.dx
         )
         g.mul_(atom_masks)
         Hv.mul_(atom_masks)
@@ -390,7 +393,7 @@ class FindEigen(BaseMotion):
             w_ = u_ / (beta_.index_select(1, batch_scatter_).clamp_min_(1e-20))  # (1, sumB*A, N)
             krylov_eigenval_old_ = sub_eigval_.clone()
 
-            y2_t, g2_, Hw_ = fin_diff_hvp(
+            y2_t, g2_, Hw_ = hvp_solver.fin_diff_hvp(
                 func,
                 func_args_,
                 func_kwargs_,
@@ -402,7 +405,6 @@ class FindEigen(BaseMotion):
                 batch_scatter_,
                 is_g_contain_y=is_grad_func_contain_y,
                 require_grad=require_grad,
-                delta=self.dx
             )
             g2_.mul_(atom_masks_)
             Hw_.mul_(atom_masks_)  # mask
@@ -531,6 +533,7 @@ class FindMinEigen(BaseMotion):
             device: str | th.device = 'cpu',
             verbose: int = 2,
             _hold_samples: bool = False,
+            hvp_algo: Literal['center', 'forward'] = 'center',
     ):
         """
 
@@ -542,6 +545,7 @@ class FindMinEigen(BaseMotion):
             device: the device on which the computation runs.
             verbose: the verbosity level.
             _hold_samples: whether to hold samples during optimization. if True, samples will not be removed even they have converged.
+            hvp_algo: the finite difference HVP scheme, 'center' or 'forward'.
         """
 
         warnings.filterwarnings('always')
@@ -558,6 +562,7 @@ class FindMinEigen(BaseMotion):
         self.device = device
         self.verbose = verbose
         self._hold_samples = _hold_samples
+        self.hvp_algo = hvp_algo
 
         # logger
         super().__init__()
@@ -704,7 +709,8 @@ class FindMinEigen(BaseMotion):
         # X (1, n_batch * n_atom, n_dim)
         theta = th.zeros(n_inner_batch, device=self.device, dtype=X.dtype)
         func_args_, func_kwargs_, grad_func_args_, grad_func_kwargs_ = func_args, func_kwargs, grad_func_args, grad_func_kwargs
-        y, g, Hv = fin_diff_hvp(
+        hvp_solver = FiniteDiffHVP(algo=self.hvp_algo, delta=self.dx)
+        y, g, Hv = hvp_solver.fin_diff_hvp(
             func,
             func_args_,
             func_kwargs_,
@@ -716,7 +722,6 @@ class FindMinEigen(BaseMotion):
             self.batch_scatter,
             is_g_contain_y=is_grad_func_contain_y,
             require_grad=require_grad,
-            delta=self.dx
         )
         g.mul_(atom_masks)
         Hv.mul_(atom_masks)
@@ -814,7 +819,7 @@ class FindMinEigen(BaseMotion):
             # construction subspace Hessian [[vHv vHw] [wHv wHw]] with shape (B0, 2, 2) for 2nd order precise linear search
             w_ = gT_ / (gT_norm_.index_select(1, batch_scatter_) + 1e-20)  # (1, sumB*A, N)
             self.logger.debug(f"w:\n{w_}")
-            y2_t, g2_, Hw_ = fin_diff_hvp(
+            y2_t, g2_, Hw_ = hvp_solver.fin_diff_hvp(
                 func,
                 func_args_,
                 func_kwargs_,
@@ -826,7 +831,6 @@ class FindMinEigen(BaseMotion):
                 batch_scatter_,
                 is_g_contain_y=is_grad_func_contain_y,
                 require_grad=require_grad,
-                delta=self.dx
             )
             g2_.mul_(atom_masks_)
             Hw_.mul_(atom_masks_)  # mask

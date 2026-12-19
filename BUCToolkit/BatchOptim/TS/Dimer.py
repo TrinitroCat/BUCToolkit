@@ -1,6 +1,6 @@
 """Dimer transition-state search implemented on the optimizer framework."""
 
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple
 
 import torch as th
 from torch import nn
@@ -9,7 +9,7 @@ from BUCToolkit.Bases.StdContainer import StdContainer
 from BUCToolkit.BatchOptim._BaseOpt import _BaseOpt
 from BUCToolkit.BatchOptim.TS._eigen_solver import FindMinEigen
 from BUCToolkit.utils import index_ops
-from BUCToolkit.utils.grad_functions import fin_diff_hvp
+from BUCToolkit.utils.grad_functions import FiniteDiffHVP
 
 class Dimer(_BaseOpt):
     """Modified Dimer transition-state search on the optimizer framework."""
@@ -29,6 +29,7 @@ class Dimer(_BaseOpt):
             verbose: int = 2,
             dump_quantities: Tuple[str, ...] | List[str] = ('Energy', 'X', 'Force'),
             log_quantities: Tuple[str, ...] | List[str] = ('Energy', 'E_diff', 'F_eps', 'X', 'X_grad'),
+            hvp_algo: Literal['center', 'forward'] = 'center',
     ) -> None:
         """Initialize a Dimer search using the shared optimizer lifecycle.
 
@@ -44,6 +45,7 @@ class Dimer(_BaseOpt):
             output_file: Optional canonical optimizer trajectory path.
             device: Torch device used by the search.
             verbose: Logging verbosity.
+            hvp_algo: Finite difference HVP scheme, 'center' or 'forward'.
 
         Returns:
             None.
@@ -56,6 +58,7 @@ class Dimer(_BaseOpt):
         self.maxiter_rot = maxiter_rot
         self.max_steplength = float(max_steplength)
         self.dx = float(dx)
+        self.hvp_algo = hvp_algo
 
         super().__init__(
             iter_scheme='Dimer',
@@ -80,6 +83,7 @@ class Dimer(_BaseOpt):
             self.device,
             self.verbose,
             _hold_samples=True,
+            hvp_algo=hvp_algo,
         )
 
         self._X_diff_init: th.Tensor | None = None
@@ -87,6 +91,7 @@ class Dimer(_BaseOpt):
         self._grad_func: Callable | None = None
         self._is_grad_func_contain_y: bool | None = None
         self._require_grad: bool | None = None
+        self._hvp_solver: FiniteDiffHVP | None = None
         self.v: th.Tensor | None = None
         self.Hv: th.Tensor | None = None
         self.vHv: th.Tensor | None = None
@@ -148,6 +153,7 @@ class Dimer(_BaseOpt):
             raise ValueError(f'`X_diff` and `X` must have the same shape, but got {X_diff.shape} and {X.shape}.')
 
         self._X_diff_init = X_diff
+        self._hvp_solver = FiniteDiffHVP(algo=self.hvp_algo, delta=self.dx)
         try:
             return super().run(
                 func=func,
@@ -322,7 +328,7 @@ class Dimer(_BaseOpt):
             dim=-1,
             keepdim=True,
         )
-        _, _, Hu = fin_diff_hvp(
+        _, _, Hu = self._hvp_solver.fin_diff_hvp(
             self._func,
             self.s.func_args,
             self.s.func_kwargs,
