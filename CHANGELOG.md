@@ -11,6 +11,9 @@
   (weighted Rayleigh quotient of the complement gradient projected onto the
   Ritz modes outside the resolved subspace) and used it in the Krylov
   trust-region and FIRE complement steps instead of a hard-coded unit curvature.
+  Fixed the optional `line_newton` step to compute one scalar direction ratio
+  per structure from an unnormalized HVP and to cap the actual displacement
+  norm like Dimer, instead of clamping a component-wise ratio.
 - Added a forward-difference `FiniteDiffHVP` scheme with cached center
   evaluations; `FindEigen`, `FindMinEigen`, `Dimer`, `KrylovNewton`, and
   `KrylovDynamics` now use it and accept `hvp_algo='center'|'forward'`. The

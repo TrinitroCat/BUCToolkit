@@ -724,7 +724,27 @@ class KrylovNewton(_KrylovBase):
             batch_scatter: th.Tensor,
             atom_masks: th.Tensor,
     ) -> th.Tensor:
-        """Run the original directional Newton step estimate."""
+        """Compute a Dimer-style directional Newton displacement scale.
+
+        The Hessian-vector product is taken along the unnormalized search
+        direction so the directional Newton ratio is independent of the norm
+        of ``direction``. Both the scalar ratio and the displacement-norm cap
+        are evaluated per structure, matching the Dimer step control instead
+        of scaling each Cartesian component independently.
+
+        Args:
+            X: Current Cartesian coordinates.
+            direction: Modified Newton search direction.
+            gradient: Current Cartesian gradient.
+            n_local_batch: Number of active structures.
+            batch_scatter: Atom-to-structure indices.
+            atom_masks: Mask of movable Cartesian components.
+
+        Returns:
+            Per-atom displacement scale with shape ``(1, n_atom, 1)``. Applying
+            it to ``direction`` caps each structure's step norm by
+            ``self.steplength``.
+        """
         _, _, Hp = self._hvp_solver.fin_diff_hvp(
             self._func,
             self.s.func_args,
@@ -737,19 +757,37 @@ class KrylovNewton(_KrylovBase):
             batch_scatter,
             is_g_contain_y=self._is_grad_func_contain_y,
             require_grad=self._require_grad,
+            normalize_v=False,
         )
         Hp.mul_(atom_masks)
-        gp = index_ops.index_inner_product(
-            gradient, direction, 1, batch_scatter, out_size=n_local_batch,
+        gp = th.sum(
+            index_ops.index_inner_product(
+                gradient, direction, 1, batch_scatter, out_size=n_local_batch,
+            ),
+            dim=-1,
+            keepdim=True,
         )
-        pHp = index_ops.index_inner_product(
-            direction, Hp, 1, batch_scatter, out_size=n_local_batch,
+        pHp = th.sum(
+            index_ops.index_inner_product(
+                direction, Hp, 1, batch_scatter, out_size=n_local_batch,
+            ),
+            dim=-1,
+            keepdim=True,
         )
-        return (
-            (-gp / pHp)
-            .clamp_(0.01, self.steplength)
-            .index_select(1, batch_scatter)
+        direction_norm = th.sum(
+            index_ops.index_inner_product(
+                direction, direction, 1, batch_scatter, out_size=n_local_batch,
+            ),
+            dim=-1,
+            keepdim=True,
+        ).sqrt_()
+        alpha = (-gp / pHp).clamp_min_(0.)
+        alpha = th.minimum(
+            alpha,
+            self.steplength
+            / direction_norm.clamp_min(th.finfo(direction.dtype).eps),
         )
+        return alpha.index_select(1, batch_scatter)
 
     def _update_direction(
             self,
