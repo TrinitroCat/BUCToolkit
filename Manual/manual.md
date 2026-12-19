@@ -127,6 +127,7 @@ registers an explicit direction that takes precedence over this attribute.
 | `F_THRES` | all | `0.05` | Maximum-force threshold. |
 | `MAXITER_TRANS` | all | `300` | Maximum translation iterations. |
 | `DX` | all | `1e-2` | Finite-difference displacement for Hessian-vector products. |
+| `HVP_ALGO` | all | `forward` | Finite-difference Hessian-vector product scheme: `center` or `forward`. |
 | `DUMP_QUANTITIES`, `LOG_QUANTITIES` | all | see API docstring | Optimizer-dump and logger selections. |
 | `REQUIRE_GRAD` | all | `false` | Enable autograd for the energy function. |
 | `CURVATURE_THRES` | DIMER | `-0.1` | Curvature threshold for rotation convergence. |

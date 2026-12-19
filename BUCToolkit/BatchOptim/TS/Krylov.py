@@ -50,7 +50,7 @@ class _KrylovBase(_BaseOpt):
             pos_spectra_cutoff: float = 0.1,
             dump_quantities: Tuple[str, ...] | List[str] = ('Energy', 'X', 'Force'),
             log_quantities: Tuple[str, ...] | List[str] = ('Energy', 'E_diff', 'F_eps', 'X', 'X_grad'),
-            hvp_algo: Literal['center', 'forward'] = 'center',
+            hvp_algo: Literal['center', 'forward'] = 'forward',
     ) -> None:
         self.Torque_thres = abs(float(Torque_thres))
         self.Eigen_thres = abs(float(Eigen_thres))
@@ -153,9 +153,12 @@ class _KrylovBase(_BaseOpt):
 
         ``X_diff`` seeds the first Lanczos solve. ``extra_krylov_dim`` is the
         number of positive-side Ritz modes retained in addition to the
-        requested unstable Morse subspace. Irregular batches are required:
-        structure-layout state is indexed by ``batch_indices``, while atom-
-        layout coordinates and eigenvectors use BaseOpt's scatter indices.
+        requested unstable Morse subspace; it may be 0. If both
+        ``extra_krylov_dim`` and the Morse index are 0, the combination is
+        raised to 1 and logged when verbosity is positive. Irregular batches
+        are required: structure-layout state is indexed by ``batch_indices``,
+        while atom-layout coordinates and eigenvectors use BaseOpt's scatter
+        indices.
 
         The initial eigensolve supplies the checked energy and gradient, so it
         replaces rather than supplements BaseOpt's ordinary first evaluation.
@@ -184,8 +187,18 @@ class _KrylovBase(_BaseOpt):
         if batch_indices is None:
             raise NotImplementedError('Krylov requires irregular batch_indices.')
         extra_krylov_dim = int(extra_krylov_dim)
-        if extra_krylov_dim < 1:
-            raise ValueError('At least one extra Krylov eigenvalue is required.')
+        if extra_krylov_dim < 0:
+            raise ValueError(
+                f'`extra_krylov_dim` must be a non-negative integer, but got {extra_krylov_dim}.'
+            )
+        if self._morse_index == 0 and extra_krylov_dim == 0:
+            if self.verbose > 0:
+                self.logger.warn(
+                    'WARNING: That both `morse_index` and `extra_krylov_dim` are 0 '
+                    'will cause no eigenvalues to be solved. '
+                    '`extra_krylov_dim` has been set to 1.'
+                )
+            extra_krylov_dim = 1
 
         self._X_diff_init = X_diff
         self._extra_krylov_dim = extra_krylov_dim
@@ -396,7 +409,7 @@ class KrylovNewton(_KrylovBase):
             pos_spectra_cutoff: float = 0.01,
             dump_quantities: Tuple[str, ...] | List[str] = ('Energy', 'X', 'Force'),
             log_quantities: Tuple[str, ...] | List[str] = ('Energy', 'E_diff', 'F_eps', 'X', 'X_grad'),
-            hvp_algo: Literal['center', 'forward'] = 'center',
+            hvp_algo: Literal['center', 'forward'] = 'forward',
     ) -> None:
         super().__init__(
             'KrylovNewton',
@@ -966,7 +979,7 @@ class KrylovDynamics(_KrylovBase):
             N_min: int = 5,
             dump_quantities: Tuple[str, ...] | List[str] = ('Energy', 'X', 'Force'),
             log_quantities: Tuple[str, ...] | List[str] = ('Energy', 'E_diff', 'F_eps', 'X', 'X_grad'),
-            hvp_algo: Literal['center', 'forward'] = 'center',
+            hvp_algo: Literal['center', 'forward'] = 'forward',
     ) -> None:
         super().__init__(
             'KrylovDynamics',

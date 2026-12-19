@@ -85,13 +85,13 @@ class FiniteDiffHVP:
     """
     def __init__(
             self,
-            algo: Literal['center', 'forward'] = "center",
+            algo: Literal['center', 'forward'] = "forward",
             delta: float = 1e-2,
             eps: float = 1e-20
     ):
         r"""
         Args:
-            algo: Finite-difference scheme, ``'center'`` or ``'forward'``.
+            algo: Finite-difference scheme, ``'center'`` or ``'forward'``. Default: ``'forward'``.
             delta: Step size for the finite-difference approximation.
             eps: Small value added to the direction norm to avoid division by zero.
 

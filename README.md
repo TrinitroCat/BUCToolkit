@@ -590,6 +590,7 @@ TRANSITION_STATE:
   F_THRES: !!float 5.e-2    # see above
   MAXITER_TRANS: !!int 300  # maximum iteration number of translation steps
   DX: !!float 1.e-2         # length for finite difference to calc. Hessian-vector prod.
+  HVP_ALGO: !!str forward   # finite difference Hessian-vector product scheme. Options: center, forward
   DUMP_QUANTITIES: null  # null uses engine defaults (Energy, X, Force)
   LOG_QUANTITIES: null   # null uses engine defaults (Energy, E_diff, F_eps, X, X_grad)
   REQUIRE_GRAD: !!bool False  # see above

@@ -4,7 +4,12 @@
 
 - Added a forward-difference `FiniteDiffHVP` scheme with cached center
   evaluations; `FindEigen`, `FindMinEigen`, `Dimer`, `KrylovNewton`, and
-  `KrylovDynamics` now use it and accept `hvp_algo='center'|'forward'`.
+  `KrylovDynamics` now use it and accept `hvp_algo='center'|'forward'`. The
+  `TRANSITION_STATE.HVP_ALGO` API/CLI option exposes the same choice and
+  defaults to `forward`.
+- Fixed the `FindEigen` logger to report the currently highest requested Ritz
+  mode, and allowed `extra_krylov_dim=0` for Krylov searches; the
+  `morse_index=0` combination warns and falls back to `extra_krylov_dim=1`.
 - Added `CellOpt` (`BUCToolkit.BatchOptim.CellOpt`) for joint coordinate and
   cell optimization around existing `_BaseOpt` optimizers. It exposes `Cell`
   and `Stress` as dump/log quantities, accepts shared or per-structure

@@ -84,6 +84,8 @@ class StructureOptimization(_BaseAPI):
             F_THRES: float, threshold of max Force (eV/Ang). Default: 5e-2.
             MAXITER_TRANS: int, the maximum iteration numbers of translation steps. Default: 300.
             DX: float, the step length of finite difference for Hessian-vector products. Default: 1.e-2.
+            HVP_ALGO: Literal['center', 'forward'], the finite difference scheme of
+                Hessian-vector products. Default: 'forward'.
             DUMP_QUANTITIES: tuple/list of str or null, quantities written to the optimizer dump.
                 If omitted or null, defaults to ('Energy', 'X', 'Force').
             LOG_QUANTITIES: tuple/list of str or null, quantities printed by the logger.
@@ -261,6 +263,7 @@ class StructureOptimization(_BaseAPI):
             if len(x_diff_attr.strip()) == 0:
                 raise ValueError('`TRANSITION_STATE.X_DIFF_ATTR` must be a non-empty string.')
             self.x_diff_attr = x_diff_attr
+            hvp_algo = str(section.get('HVP_ALGO', 'forward'))
             if algo == 'DIMER':
                 optimizer_config = {
                     'E_threshold': section.get('E_THRES', 1.e-4),
@@ -271,6 +274,7 @@ class StructureOptimization(_BaseAPI):
                     'maxiter_rot': int(section.get('MAXITER_ROT', 10)),
                     'max_steplength': section.get('MAX_STEPLENGTH', 0.5),
                     'dx': section.get('DX', 1.e-2),
+                    'hvp_algo': hvp_algo,
                     'device': self.DEVICE,
                     'verbose': self.VERBOSE,
                 }
@@ -286,6 +290,7 @@ class StructureOptimization(_BaseAPI):
                     'steplength': float(section.get('STEPLENGTH', 0.5)),
                     'steplength_sheme': 'trust_region',  # This method is the fully tested, others are experimental
                     'dx': float(section.get('DX', 1.e-2)),
+                    'hvp_algo': hvp_algo,
                     'device': self.DEVICE,
                     'verbose': self.VERBOSE,
                     'morse_index': int(section.get('MORSE_INDEX', 1)),
@@ -303,6 +308,7 @@ class StructureOptimization(_BaseAPI):
                     'maxiter_eig': int(section.get('MAXITER_EIG', 10)),
                     'steplength': float(section.get('STEPLENGTH', 0.5)),
                     'dx': float(section.get('DX', 1.e-2)),
+                    'hvp_algo': hvp_algo,
                     'device': self.DEVICE,
                     'verbose': self.VERBOSE,
                     'morse_index': int(section.get('MORSE_INDEX', 1)),

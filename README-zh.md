@@ -556,6 +556,7 @@ TRANSITION_STATE:
   F_THRES: !!float 5.e-2    # 最大力阈值
   MAXITER_TRANS: !!int 300  # 平移步最大迭代次数
   DX: !!float 1.e-2         # 有限差分计算 Hessian‑向量积的步长
+  HVP_ALGO: !!str forward   # 有限差分 Hessian-向量积方案，可选 center 或 forward
   DUMP_QUANTITIES: null  # null 使用引擎默认值 (Energy, X, Force)
   LOG_QUANTITIES: null   # null 使用引擎默认值 (Energy, E_diff, F_eps, X, X_grad)
   REQUIRE_GRAD: !!bool False  # 是否在计算过程中启用自动梯度

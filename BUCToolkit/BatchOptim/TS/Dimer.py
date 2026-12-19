@@ -29,7 +29,7 @@ class Dimer(_BaseOpt):
             verbose: int = 2,
             dump_quantities: Tuple[str, ...] | List[str] = ('Energy', 'X', 'Force'),
             log_quantities: Tuple[str, ...] | List[str] = ('Energy', 'E_diff', 'F_eps', 'X', 'X_grad'),
-            hvp_algo: Literal['center', 'forward'] = 'center',
+            hvp_algo: Literal['center', 'forward'] = 'forward',
     ) -> None:
         """Initialize a Dimer search using the shared optimizer lifecycle.
 

@@ -46,7 +46,7 @@ class FindEigen(BaseMotion):
             device: str | th.device = 'cpu',
             verbose: int = 2,
             _hold_samples: bool = False,
-            hvp_algo: Literal['center', 'forward'] = 'center',
+            hvp_algo: Literal['center', 'forward'] = 'forward',
     ):
         """
 
@@ -298,7 +298,7 @@ class FindEigen(BaseMotion):
             last_comp = KRYLOV_EIGENVEC[:, i - 1, :eigen_order]  # (B, k)
             residual_norms = (beta * th.abs(last_comp)).amax(dim=-1, keepdim=True)  # (1, B, 1)
             converge_mask_eig = (residual_norms < self.Eigen_thres)  # (1, B, 1)
-            #monitor_indx = min(eigen_order, i) - 1
+            monitor_indx = min(eigen_order, i) - 1
             converge_mask_torque = (beta < self.Torque_thres)
             converge_mask = (converge_mask_eig | converge_mask_torque)  # (1, B, 1)
             # print
@@ -309,7 +309,7 @@ class FindEigen(BaseMotion):
                 self.logger.info(
                     f"Eigen {i:>5d}\n "
                     f"Krylov Resi.: {np.array2string(residual_norms.squeeze().numpy(force=True), **SCIENTIFIC_ARRAY_FORMAT)}\n "
-                    f"target Eig.:  {np.array2string(KRYLOV_EIGENVAL[:, eigen_order].squeeze().numpy(force=True), **SCIENTIFIC_ARRAY_FORMAT)}\n "
+                    f"target Eig.:  {np.array2string(KRYLOV_EIGENVAL[:, monitor_indx].squeeze().numpy(force=True), **SCIENTIFIC_ARRAY_FORMAT)}\n "
                     f"Energies:     {np.array2string(y.numpy(force=True), **SCIENTIFIC_ARRAY_FORMAT)}\n "
                     f"Eig. Conv.:   {np.array2string(converge_mask.squeeze().numpy(force=True), **STRING_ARRAY_FORMAT)}\n "
                     f"TIME:         {time.perf_counter() - t_st:>6.4f} s"
@@ -533,7 +533,7 @@ class FindMinEigen(BaseMotion):
             device: str | th.device = 'cpu',
             verbose: int = 2,
             _hold_samples: bool = False,
-            hvp_algo: Literal['center', 'forward'] = 'center',
+            hvp_algo: Literal['center', 'forward'] = 'forward',
     ):
         """
 

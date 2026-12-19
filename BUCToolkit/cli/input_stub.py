@@ -108,6 +108,7 @@ CONFIG_STUB = {
         "F_THRES": (5e-2, float, "force threshold for convergence"),
         "MAXITER_TRANS": (300, int, "maximum number of translation steps"),
         "DX": (1e-2, float, "finite difference length for Hessian-vector product"),
+        "HVP_ALGO": ("forward", str, "finite difference Hessian-vector product scheme. Options: center, forward"),
         "DUMP_QUANTITIES": (None, list, "quantities written to the optimizer dump; null uses engine defaults (Energy, X, Force)"),
         "LOG_QUANTITIES": (None, list, "quantities printed by the logger; null uses engine defaults (Energy, E_diff, F_eps, X, X_grad)"),
         "REQUIRE_GRAD": (False, bool, "whether to toggle on auto-gradient during calculation"),

@@ -116,6 +116,7 @@ CLI 使用 `buctoolkit -i input.yml` 或 `buctoolkit input.yml` 读取 YAML。�
 | `F_THRES` | 全部 | `0.05` | 最大力阈值。 |
 | `MAXITER_TRANS` | 全部 | `300` | 平移步最大迭代次数。 |
 | `DX` | 全部 | `1e-2` | 有限差分计算 Hessian-向量积的步长。 |
+| `HVP_ALGO` | 全部 | `forward` | 有限差分 Hessian-向量积方案：`center` 或 `forward`。 |
 | `DUMP_QUANTITIES`、`LOG_QUANTITIES` | 全部 | 见 API docstring | 优化器 dump 与 logger 输出选择。 |
 | `REQUIRE_GRAD` | 全部 | `false` | 是否对能量函数启用自动梯度。 |
 | `CURVATURE_THRES` | DIMER | `-0.1` | 旋转收敛的曲率阈值。 |
