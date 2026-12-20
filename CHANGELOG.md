@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Changed the default `extra_krylov_dim` for `KrylovNewton` and
+  `KrylovDynamics` from 1 to 0; extra positive-side Ritz modes remain
+  available through the existing keyword argument.
 - Fixed `KrylovNewton`/`KrylovDynamics` spectral modification so
   `spectra_cut_off` is used only as the replacement magnitude for wrong-sign
   Ritz values, while correctly signed normal values pass through unchanged and
@@ -13,7 +16,10 @@
   trust-region and FIRE complement steps instead of a hard-coded unit curvature.
   Fixed the optional `line_newton` step to compute one scalar direction ratio
   per structure from an unnormalized HVP and to cap the actual displacement
-  norm like Dimer, instead of clamping a component-wise ratio.
+  norm like Dimer, instead of clamping a component-wise ratio. The
+  trust-region reduction ratio now uses squared gradient norms, matching the
+  diagonal subproblem, and its radius update uses the stable multiplicative
+  1.1 expansion and 0.5 shrink factors.
 - Added a forward-difference `FiniteDiffHVP` scheme with cached center
   evaluations; `FindEigen`, `FindMinEigen`, `Dimer`, `KrylovNewton`, and
   `KrylovDynamics` now use it and accept `hvp_algo='center'|'forward'`. The

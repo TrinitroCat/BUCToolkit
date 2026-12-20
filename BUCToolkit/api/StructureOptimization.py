@@ -561,7 +561,7 @@ class StructureOptimization(_BaseAPI):
                                 batch_indices=batch_indx,
                                 fixed_atom_tensor=fixed_mask,
                                 # There is an arg of `extra_krylov_dim` for Krylov based method,
-                                # but here set the default (i.e., 1) for simple.
+                                # but here set the default (i.e., 0) for simple.
                             )
                         #fin_ener = fin_ener.detach()#.squeeze(0)
                         #fin_x = fin_x.detach().squeeze(0)

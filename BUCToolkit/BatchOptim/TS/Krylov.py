@@ -103,7 +103,7 @@ class _KrylovBase(_BaseOpt):
         )
 
         self._X_diff_init: th.Tensor | None = None
-        self._extra_krylov_dim = 1
+        self._extra_krylov_dim = 0
         self._func: Callable | None = None
         self._grad_func: Callable | None = None
         self._hvp_solver: FiniteDiffHVP | None = None
@@ -147,7 +147,7 @@ class _KrylovBase(_BaseOpt):
             output_grad: bool = False,
             fixed_atom_tensor: Optional[th.Tensor] = None,
             batch_indices: Optional[th.Tensor | List] = None,
-            extra_krylov_dim: int = 1,
+            extra_krylov_dim: int = 0,
     ):
         """Run a Krylov transition-state search.
 
@@ -950,7 +950,11 @@ class KrylovNewton(_KrylovBase):
                     * vg_augmented.transpose(0, 1) ** 2
                 ).sum(dim=1, keepdim=True)
             ).sqrt_().reshape(1, -1, 1)
-            predicted_gradient_descent = gradient_norm - residual_norm
+            # The diagonal trust-region subproblem minimizes the squared
+            # gradient norm, so the reduction ratio must use squared norms.
+            predicted_gradient_descent = (
+                gradient_norm.square() - residual_norm.square()
+            )
         else:
             raise NotImplementedError(
                 f'Unknown steplength scheme: {self.steplength_sheme}.'
@@ -1051,10 +1055,10 @@ class KrylovNewton(_KrylovBase):
                 keepdim=True,
             ).sqrt_()
             rho = th.where(
-                predicted_gradient_descent < 0.,
+                predicted_gradient_descent <= 0.,
                 0.,
                 (
-                    gradient_norm - new_gradient_norm
+                    gradient_norm.square() - new_gradient_norm.square()
                 ) / predicted_gradient_descent,
             )
             radius = self._delta2.sqrt()
