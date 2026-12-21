@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Added a library-level distributed multi-node PyG model wrapper
+  (`Model_Wrapper_pyg_ScalableMultiDevice`) with a stateless remote evaluator
+  entry point (`serve_distributed_evaluator`). Rank 0 keeps the complete graph
+  and dispatch state, sends only per-node evaluation inputs over the native
+  `torch.distributed` Gloo backend, and restores disjoint energy/force slices
+  into its own buffers. The master device participates in inference unless
+  available device memory is insufficient or the policy forces exclusion.
+  The existing multi-device executor now accepts a single device and
+  device-agnostic device lists with backend-aware synchronization and staging
+  fallbacks. Both wrappers accept a `shared_attr` list (default
+  `[pos_attr_name]`) to register per-step graph attributes such as `pos`,
+  per-structure `cell`, and per-atom tensors with the same leading dimension as
+  `X`; registered attributes are excluded from graph configuration caches and
+  synchronized along the evaluation path.
 - Changed the default `extra_krylov_dim` for `KrylovNewton` and
   `KrylovDynamics` from 1 to 0; extra positive-side Ritz modes remain
   available through the existing keyword argument.
