@@ -315,16 +315,25 @@ class FindEigen(BaseMotion):
                     f"TIME:         {time.perf_counter() - t_st:>6.4f} s"
                 )
                 t_st = time.perf_counter()
-            # At loop entry the available Ritz subspace has dimension i. If a
-            # sample terminates before it can contain all requested modes, no
-            # meaningful continuation exists: dividing its vanishing residual
-            # by a clamped beta would only manufacture a basis direction.
-            if (i < iter_min) and th.any(converge_mask):
+            # At loop entry the available Ritz subspace has dimension i. A
+            # sample may only terminate here on an EXACT recurrence breakdown
+            # (beta floor): the invariant subspace is exhausted, no meaningful
+            # continuation exists, and dividing a vanishing residual by a
+            # clamped beta would manufacture a basis direction. Torque-level
+            # beta or a residual-only convergence with beta still alive are
+            # convergence-tolerance events, not breakdowns: near-degenerate
+            # spectra need exactly those extra dimensions, so the solve keeps
+            # expanding instead of aborting the caller's step.
+            if (i < iter_min) and th.any(beta < 1e-8):
                 raise RuntimeError(
                     'Lanczos converged before the requested Krylov dimension '
                     f'was available: got dimension {i}, required {iter_min}.'
                 )
-            if th.all(converge_mask):
+            # Break and batch shrink stay gated on iter_min: below it a
+            # converged structure has not yet had the chance to supply the
+            # requested modes, so breaking or removing on it would silently
+            # return a subspace smaller than eigen_order.
+            if (i >= iter_min) and th.all(converge_mask):
                 is_main_loop_converge = True
                 break
             # Reaching this point means at least one structure still needs a
@@ -336,7 +345,7 @@ class FindEigen(BaseMotion):
             # update batch, remove the already converged ones.
             # Dynamic mode removes converged samples before normalizing the
             # next residual; hold mode deliberately retains the full batch.
-            should_remove_converged = not self._hold_samples
+            should_remove_converged = not self._hold_samples and i >= iter_min
             if should_remove_converged:
                 func_args_, func_kwargs_, grad_func_args_, grad_func_kwargs_ = self._update_batch(
                     ~converge_mask_short.reshape(-1),

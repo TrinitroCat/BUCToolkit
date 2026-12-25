@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Changed the default `steplength_sheme` of `KrylovNewton` (and therefore the
+  KRYLOV path of `StructureOptimization` and the CLI) from `trust_region` to
+  `1d_trust_region`: a pure-1D two-branch trust region in which one exact HVP
+  drives the step length (descent branch clamped by the rho-managed radius
+  D1, escape branch by the inverse-Wolfe radius D2) and the displacement norm
+  is hard-capped by the radius along the unit direction. The previous default
+  remains selectable; the other schemes stay experimental.
 - Added a library-level distributed multi-node PyG model wrapper
   (`Model_Wrapper_pyg_ScalableMultiDevice`) with a stateless remote evaluator
   entry point (`serve_distributed_evaluator`). Rank 0 keeps the complete graph

@@ -15,7 +15,7 @@ import torch as th
 from torch import nn
 
 from BUCToolkit.Bases.StdContainer import StdContainer
-from BUCToolkit.BatchOptim._BaseOpt import _BaseOpt
+from BUCToolkit.BatchOptim._BaseOpt import FLOAT_TYPE, _BaseOpt
 from BUCToolkit.BatchOptim.TS._eigen_solver import FindEigen
 from BUCToolkit.utils import index_ops
 from BUCToolkit.utils.exceptions import IterationStuckError
@@ -61,6 +61,12 @@ class _KrylovBase(_BaseOpt):
             )
         self.maxiter_eig = maxiter_eig
         self.dx = float(dx)
+        # Stuck floor for the applied displacement: the roundoff scale of the
+        # finite-difference HVP, eps(dtype)/dx. Tied to the finite-difference
+        # step (self.dx) and to the dtype runs are coerced to (_BaseOpt reads
+        # BT_FLOAT_TYPE at import and casts X to it), so one scalar computed
+        # here serves the whole run; the iteration loop only reads it.
+        self._step_tolerance = th.finfo(FLOAT_TYPE).eps / self.dx
         self.hvp_algo = hvp_algo
         self._morse_index = int(morse_index)
         if self._morse_index < 0:
@@ -529,7 +535,9 @@ class KrylovNewton(_KrylovBase):
             maxiter_trans: int = 300,
             maxiter_eig: int = 10,
             steplength: float = 0.5,
-            steplength_sheme: Literal['trust_region', 'line_newton', 'line_search'] = 'trust_region',
+            steplength_sheme: Literal[
+                'trust_region', 'line_newton', 'line_search', '1d_trust_region'
+            ] = '1d_trust_region',
             dx: float = 1.e-2,
             device: str | th.device = 'cpu',
             output_file: str | None = None,
@@ -566,7 +574,11 @@ class KrylovNewton(_KrylovBase):
         self._trust_reg_rad_min = 0.001 * self.steplength
         self.delta2: th.Tensor | None = None
         self._delta2: th.Tensor | None = None
-
+        # Two branch-wise radii exclusive to the '1d_trust_region' scheme:
+        # `_d1` is the descent radius (managed by the rho ratio), `_d2` the
+        # escape radius (inverse-Wolfe). Both are lazily seeded from delta2.
+        self._d1: th.Tensor | None = None
+        self._d2: th.Tensor | None = None
     def initialize_algo_param(self) -> None:
         """Initialize the Newton trust-region radii."""
         self.delta2 = th.full(
@@ -955,6 +967,21 @@ class KrylovNewton(_KrylovBase):
             predicted_gradient_descent = (
                 gradient_norm.square() - residual_norm.square()
             )
+        elif self.steplength_sheme == '1d_trust_region':
+            # Pure-1D scheme: the displacement is decided below by the exact-Hd
+            # block after the direction perturbation; only the pre-step
+            # gradient norm needed by the rho ratio is prepared here.
+            # The scheme never reads `steplength` (the exact-Hd block decides
+            # the displacement); bind None so the generic else-branch name
+            # stays bound without a dead per-iteration scalar allocation.
+            steplength = None
+            gradient_norm = th.sum(
+                index_ops.index_inner_product(
+                    g, g, 1, batch_scatter, out_size=n_local_batch,
+                ),
+                dim=-1,
+                keepdim=True,
+            ).sqrt_()
         else:
             raise NotImplementedError(
                 f'Unknown steplength scheme: {self.steplength_sheme}.'
@@ -969,7 +996,79 @@ class KrylovNewton(_KrylovBase):
             direction,
             direction + 0.1 * th.randn_like(direction) * direction_norm.index_select(1, batch_scatter),
         )
-        displacement = steplength * direction * atom_masks
+        if self.steplength_sheme == '1d_trust_region':
+            # Pure-1D trust region: one exact HVP on the (possibly perturbed)
+            # direction drives the whole step-length decision. With
+            # al = g . H d and be = |H d|^2, the linearized gradient model
+            # g(x + t d) ~ g + t H d is minimized in norm at tacc = -al/be.
+            # Two branches switch on the sign of al:
+            #   descent (al < 0): exact 1D Newton point clamped by D1;
+            #   escape  (al >= 0): the direction no longer decreases ||g||,
+            #     so the step uses the inverse-Wolfe radius D2 instead.
+            # Safe step cap: the radii bound t only if t is arc length along a
+            # UNIT direction -- |direction| can grow like 1/lambda_small and let
+            # t*|direction| blow past any radius. Normalize first: then
+            # ||displacement|| <= radius always; unclamped steps lie on the same
+            # ray, so their landing point is unchanged.
+            dnorm = th.sum(
+                index_ops.index_inner_product(
+                    direction, direction, 1, batch_scatter, out_size=n_local_batch,
+                ),
+                dim=-1,
+                keepdim=True,
+            ).sqrt_().reshape(1, -1, 1)
+            direction.div_(dnorm.clamp_min(1e-30).index_select(1, batch_scatter))
+            _, _, Hp = self._hvp_solver.fin_diff_hvp(
+                self._func,
+                self.s.func_args,
+                self.s.func_kwargs,
+                self._grad_func,
+                self.s.grad_func_args,
+                self.s.grad_func_kwargs,
+                X,
+                direction,
+                batch_scatter,
+                is_g_contain_y=self._is_grad_func_contain_y,
+                require_grad=self._require_grad,
+                normalize_v=False,
+            )
+            Hp.mul_(atom_masks)
+            al = th.sum(
+                index_ops.index_inner_product(
+                    g, Hp, 1, batch_scatter, out_size=n_local_batch,
+                ),
+                dim=-1,
+                keepdim=True,
+            ).reshape(1, -1, 1)
+            be = th.sum(
+                index_ops.index_inner_product(
+                    Hp, Hp, 1, batch_scatter, out_size=n_local_batch,
+                ),
+                dim=-1,
+                keepdim=True,
+            ).reshape(1, -1, 1)
+            tacc = -al / be.clamp_min(1e-30)
+            _D1 = self._d1
+            if _D1 is None or _D1.shape != self._delta2.shape:
+                _D1 = self._delta2.detach().clone()
+            _D2 = self._d2
+            if _D2 is None or _D2.shape != self._delta2.shape:
+                _D2 = self._delta2.detach().clone()
+            self._d1 = _D1
+            self._d2 = _D2
+            r1 = _D1.sqrt().reshape(1, -1, 1)
+            r2 = _D2.sqrt().reshape(1, -1, 1)
+            escape = (al >= 0).reshape(1, -1, 1)
+            tacc.clamp_(min=0.0).clamp_(max=r1)
+            t = th.where(escape, r2, tacc)
+            displacement = t.index_select(1, batch_scatter) * direction
+            displacement.mul_(atom_masks)
+            # Predicted change of the squared gradient norm along the exact
+            # 1D model. Escape steps have al >= 0, hence a non-positive
+            # prediction that maps to rho = 0 downstream.
+            predicted_gradient_descent = -(2.0 * al * t + be * t.square())
+        else:
+            displacement = steplength * direction * atom_masks
         displacement_norm = th.sum(
             index_ops.index_inner_product(
                 displacement,
@@ -981,23 +1080,10 @@ class KrylovNewton(_KrylovBase):
             dim=-1,
             keepdim=True,
         ).sqrt_()
-        # `step_tolerance` is an absolute floating-point floor for the applied
-        # Cartesian displacement, not an energy/force convergence criterion.
-        # For n atoms in d dimensions the displacement norm combines n*d
-        # components; assuming independent roundoff at the coordinate scale,
-        # its accumulated noise is approximately sqrt(n*d) * machine epsilon.
-        # This system-size scaling avoids one hard-coded threshold for every
-        # structure while remaining far below a physical optimizer tolerance.
-        # It follows X.dtype and therefore also follows BT_FLOAT_TYPE. The test
-        # is made after step selection and fixed-atom masking, so it measures
-        # the coordinates that would actually be added to X.
-        step_tolerance = (
-            batch_tensor.to(dtype=X.dtype)
-            .mul(X.shape[-1])
-            .sqrt_()
-            .mul_(th.finfo(X.dtype).eps)
-            .reshape(1, -1, 1)
-        )
+        # Absolute floor for the applied Cartesian displacement (stuck check
+        # only, not a convergence criterion): the constructor-computed
+        # eps(dtype)/dx roundoff scale of the finite-difference HVP.
+        step_tolerance = self._step_tolerance
         small_step = displacement_norm <= step_tolerance
         if th.all(small_step):
             raise IterationStuckError(
@@ -1072,6 +1158,54 @@ class KrylovNewton(_KrylovBase):
                 ),
             )
             self._delta2 = radius.square_().reshape(-1, 1)
+
+        elif self.steplength_sheme == '1d_trust_region':
+            # Two-branch radius update. The descent radius D1 follows the
+            # classical rho logic and is touched only by descent steps; the
+            # escape radius D2 follows inverse Wolfe: it grows while the step
+            # has not yet raised ||g|| enough (factor 1.5) to count as
+            # escaped, capped at 10 * steplength, and is reset to the plain
+            # steplength whenever a descent step runs.
+            new_gradient_norm = th.sum(
+                index_ops.index_inner_product(
+                    gradients,
+                    gradients,
+                    1,
+                    batch_scatter,
+                    out_size=n_local_batch,
+                ),
+                dim=-1,
+                keepdim=True,
+            ).sqrt_()
+            rho = th.where(
+                predicted_gradient_descent <= 0.,
+                0.,
+                (
+                    gradient_norm.square() - new_gradient_norm.square()
+                ) / predicted_gradient_descent,
+            )
+            _esc = (al >= 0).reshape(-1, 1)
+            _risen = (new_gradient_norm.reshape(-1, 1) > 1.5 * gradient_norm.reshape(-1, 1))
+            _d1 = self._d1.sqrt().reshape(-1, 1)
+            _d1n = th.where(
+                rho >= 0.75,
+                (_d1 * 1.1).clamp_max_(self._trust_reg_rad_max),
+                th.where(
+                    rho >= 0.25,
+                    _d1,
+                    (_d1 * 0.5).clamp_min_(self._trust_reg_rad_min),
+                ),
+            )
+            _d1 = th.where(_esc, _d1, _d1n)
+            _d2 = self._d2.sqrt().reshape(-1, 1)
+            _d2iw = th.where(
+                _risen,
+                _d2,
+                (_d2 * 2.0).clamp_max_(10.0 * self.steplength),
+            )
+            _d2 = th.where(_esc, _d2iw, th.full_like(_d2, self.steplength))
+            self._d1 = _d1.square().reshape(-1, 1)
+            self._d2 = _d2.square().reshape(-1, 1)
 
         self._store_eigen_result(
             energies, gradients, eigenval, eigenvec,

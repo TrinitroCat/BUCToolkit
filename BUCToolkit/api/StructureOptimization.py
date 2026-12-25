@@ -112,8 +112,8 @@ class StructureOptimization(_BaseAPI):
             POS_SPECTRA_CUTOFF: float, the cutoff used to clamp positive spectral modes.
                 Default: 1e-2.
 
-            # KRYLOV fixes `steplength_sheme` to 'trust_region' internally. The other
-            # schemes are not exposed because they remain experimental.
+            # KRYLOV fixes `steplength_sheme` to '1d_trust_region' internally. The
+            # other schemes are not exposed because they remain experimental.
 
     """
 
@@ -288,7 +288,7 @@ class StructureOptimization(_BaseAPI):
                     'maxiter_trans': int(section.get('MAXITER_TRANS', 300)),
                     'maxiter_eig': int(section.get('MAXITER_EIG', 10)),
                     'steplength': float(section.get('STEPLENGTH', 0.5)),
-                    'steplength_sheme': 'trust_region',  # This method is the fully tested, others are experimental
+                    'steplength_sheme': '1d_trust_region',  # Default scheme; the others remain experimental
                     'dx': float(section.get('DX', 1.e-2)),
                     'hvp_algo': hvp_algo,
                     'device': self.DEVICE,
