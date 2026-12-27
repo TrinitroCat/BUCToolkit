@@ -34,7 +34,7 @@ class BaseIO:
         self.dumper = structures_io_dumper(
             path=self.output_file,
             mode='x',
-        )  # as the default. One can use `reset
+        )  # as the default. One can use `reset_dumper` to replace
 
         self._dump_vars: Dict[str, th.Tensor | None] = {}
         self._log_vars: Dict[str, th.Tensor | None] = {}

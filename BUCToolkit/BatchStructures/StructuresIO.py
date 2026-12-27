@@ -593,11 +593,11 @@ class ArrayDumper:
                 else:  # extend capacities
                     _tol_nbytes = sum(self._nbytes_list_to_check)
                     # overwrite n_step in current group
-                    self._mmp_f.seek(self._current_group_head_position + 16)  # the position of n_cycle
+                    self._mmp_f.seek(self._current_group_head_position + 8)  # the position of n_cycle
                     _current_steps = int.from_bytes(self._mmp_f.read(8), self._num_fmt)
                     _add_steps = max(1, _current_steps >> 1)  # _current_steps * 1.5
                     _new_steps = _current_steps + _add_steps  # 1.5 times extension
-                    self._mmp_f.seek(self._current_group_head_position + 16)
+                    self._mmp_f.seek(self._current_group_head_position + 8)
                     self._mmp_f.write(_new_steps.to_bytes(8, self._num_fmt, signed=False))
                     self._mmp_f.seek(self._ptr)
                     # allocate
@@ -712,7 +712,7 @@ class ArrayDumper:
 
     @property
     def closed(self):
-        _q = (self._mmp_f is None) and (self._dump_file is None) and (self._has_initialized is None)
+        _q = (self._mmp_f is None) and (self._dump_file is None) and (not self._has_initialized)
         return _q
 
     def __enter__(self):
@@ -764,6 +764,9 @@ class _ArrayDumperPlaceHolder:
         pass
 
     def truncate(self, *args, **kwargs):
+        pass
+
+    def flush(self, *args, **kwargs):
         pass
 
     def __enter__(self):
