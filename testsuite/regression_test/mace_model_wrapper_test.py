@@ -5,7 +5,7 @@ import numpy as np
 import torch as th
 
 from BUCToolkit.BatchStructures import Batch, Data
-from BUCToolkit.utils.model_wrappers import (
+from BUCToolkit.model_wrappers import (
     MACEDataAdapter,
     MACEWrapper,
 )

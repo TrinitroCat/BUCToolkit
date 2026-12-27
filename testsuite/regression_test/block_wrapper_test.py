@@ -15,8 +15,8 @@ from BUCToolkit.utils.function_utils import (
     _BlockedWrapper,
     make_block_wrapper,
 )
-from BUCToolkit.utils.model_wrappers.pyg_model_wrappers import Model_Wrapper_pyg
-from BUCToolkit.utils.model_wrappers.splitters import (
+from BUCToolkit.model_wrappers.pyg_model_wrappers import Model_Wrapper_pyg
+from BUCToolkit.model_wrappers.splitters import (
     BasicSplitter,
     PygSplitter,
     SPLITTER_PRESETS,
@@ -554,7 +554,7 @@ class ModelWrapperFactoryTest(unittest.TestCase):
 
     def test_factory_custom_splitter_file(self):
         code = (
-            'from BUCToolkit.utils.model_wrappers.splitters.basic import '
+            'from BUCToolkit.model_wrappers.splitters.basic import '
             'BasicSplitter\n'
             'class custom_split(BasicSplitter):\n'
             '    _SPLITTER_TYPE = "basic"\n'

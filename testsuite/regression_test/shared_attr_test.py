@@ -5,7 +5,7 @@ import torch as th
 
 from BUCToolkit.BatchStructures.batch import Batch
 from BUCToolkit.BatchStructures.data import Data
-from BUCToolkit.utils.model_wrappers.multi_devices_wrappers_mp import (
+from BUCToolkit.model_wrappers.multi_devices_wrappers_mp import (
     Model_Wrapper_pyg_MultiDevice,
     _slice_shared_attribute,
 )

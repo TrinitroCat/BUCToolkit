@@ -20,8 +20,8 @@ from BUCToolkit.BatchOptim.minimize.FIRE import FIRE
 from BUCToolkit.BatchStructures.batch import Batch
 from BUCToolkit.BatchStructures.data import Data
 from BUCToolkit.utils import FatalError
-from BUCToolkit.utils.model_wrappers.multi_devices_wrappers_mp import Model_Wrapper_pyg_MultiDevice
-from BUCToolkit.utils.model_wrappers.pyg_model_wrappers import Model_Wrapper_pyg
+from BUCToolkit.model_wrappers.multi_devices_wrappers_mp import Model_Wrapper_pyg_MultiDevice
+from BUCToolkit.model_wrappers.pyg_model_wrappers import Model_Wrapper_pyg
 
 
 class SimpleSpringPotential(th.nn.Module):

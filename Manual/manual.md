@@ -279,7 +279,7 @@ True. The wrapper creates separate energy and grad splitter instances.
 Python callers can use
 `make_block_wrapper(wrapper, splitter, grad_splitter=None, n_block=1, is_grad_func_contain_y=False)`
 from `BUCToolkit.utils.function_utils`; `get_splitter(name, file_path=None)` from
-`BUCToolkit.utils.model_wrappers.splitters` returns a preset splitter class or
+`BUCToolkit.model_wrappers.splitters` returns a preset splitter class or
 loads the named class from a file. `make_block_wrapper` selects the paired
 subclass for `_WRAPPER_TYPE='pyg'` or `is_grad_func_contain_y=True`, and the
 independent subclass otherwise. For y-dependent Grad, Energy and Grad must use

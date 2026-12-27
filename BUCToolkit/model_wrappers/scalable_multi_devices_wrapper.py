@@ -18,7 +18,7 @@ import torch.distributed as dist
 from BUCToolkit.BatchStructures.batch import Batch
 from BUCToolkit.utils.exceptions import FatalError
 from BUCToolkit.utils.function_utils import _BaseWrapper, compare_tensors
-from BUCToolkit.utils.model_wrappers.multi_devices_wrappers_mp import (
+from BUCToolkit.model_wrappers.multi_devices_wrappers_mp import (
     Model_Wrapper_pyg_MultiDevice,
     _resolve_devices_list,
     _slice_shared_attribute,

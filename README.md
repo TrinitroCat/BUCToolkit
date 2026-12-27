@@ -807,13 +807,13 @@ low-level engines directly with their own functions:
 ```text
 High-level APIs / CLI -> model and data setup -> model adapters --+
                                                                |
-PyG, VASP, and multi-device models -> utils/model_wrappers ------+-> func / grad_func protocol
+PyG, VASP, and multi-device models -> model_wrappers ------------+-> func / grad_func protocol
                                                                |             |
 User-defined functions and external calculators ----------------+             v
                                                      BatchOptim / BatchMD / BatchMC
 ```
 
-Adapters under `BUCToolkit/utils/model_wrappers/` translate common model interfaces into coordinate-based
+Adapters under `BUCToolkit/model_wrappers/` translate common model interfaces into coordinate-based
 energy and gradient calls. For example, a PyG adapter updates the graph coordinates, evaluates the model,
 and presents its energy and forces through the protocol expected by the low-level algorithms. The adapter
 layer provides convenience only; the numerical engines remain usable without a deep-learning model or a
@@ -837,7 +837,7 @@ after a failed evaluation. `make_block_wrapper` checks that the wrapper
 creates separate energy/grad splitter instances. `PygSplitter` slices the
 atom-flattened `X` by the graph `batch`/`ptr` counts, and the blocked wrapper
 restores the assembled gradient to the caller's `X` shape. `get_splitter(name,
-file_path=None)` in `BUCToolkit.utils.model_wrappers.splitters` returns a
+file_path=None)` in `BUCToolkit.model_wrappers.splitters` returns a
 preset splitter class when `file_path` is `None`, or loads the named class
 from the file otherwise. Custom wrappers declare `_WRAPPER_TYPE`; custom
 splitter classes declare a matching `_SPLITTER_TYPE`.

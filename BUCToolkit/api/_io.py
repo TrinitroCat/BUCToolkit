@@ -6,29 +6,25 @@
 #  File: _io.py
 #  Environment: Python 3.12
 
-import inspect
 import logging
 import os
 import re
 import sys
 import time
-import traceback
 import warnings
-from typing import Optional, Dict, Any, Literal, Sequence, List
-import gc
+from typing import Optional, Dict, Any, Literal, List
 import copy
 
 import numpy as np
 import torch as th
 from torch import nn
 
-from BUCToolkit.utils._CheckModules import check_module
 from BUCToolkit.cli.print_logo import generate_display_art
 from BUCToolkit.utils.setup_loggers import has_any_handler
-from BUCToolkit.utils._Element_info import ATOMIC_NUMBER, ATOMIC_SYMBOL
-from BUCToolkit.utils.function_utils import _BaseWrapper, compare_tensors
+from BUCToolkit.utils._Element_info import ATOMIC_NUMBER
+from BUCToolkit.utils.function_utils import _BaseWrapper
 from BUCToolkit.utils.function_utils import make_block_wrapper, _BlockedWrapper
-from BUCToolkit.utils.model_wrappers.splitters import get_splitter
+from BUCToolkit.model_wrappers.splitters import get_splitter
 from BUCToolkit.BatchStructures.StructuresIO import structures_io_dumper
 from BUCToolkit.BatchStructures import Batch
 from BUCToolkit.cli._config import (
@@ -36,15 +32,15 @@ from BUCToolkit.cli._config import (
     backup_output,
     load_input_config,
 )
-from BUCToolkit.utils.model_wrappers.pyg_model_wrappers import (
+from BUCToolkit.model_wrappers.pyg_model_wrappers import (
     Model_Wrapper_pyg,
     Model_Wrapper_pyg_only_X,
     Model_Wrapper_regularBatch_pyg,
 )
-from BUCToolkit.utils.model_wrappers.dgl_model_wrappers import Model_Wrapper_dgl
+from BUCToolkit.model_wrappers.dgl_model_wrappers import Model_Wrapper_dgl
 
 # Compatibility aliases for older API imports. Implementations live in
-# ``utils.model_wrappers`` so the CLI and API use one adapter definition.
+# ``model_wrappers`` so the CLI and API use one adapter definition.
 _Model_Wrapper_pyg = Model_Wrapper_pyg
 _Model_Wrapper_pyg_only_X = Model_Wrapper_pyg_only_X
 _Model_Wrapper_regularBatch_pyg = Model_Wrapper_regularBatch_pyg
@@ -813,10 +809,10 @@ class _BaseAPI(_CONFIGS):
         if model_config is None:
             model_config = dict()
         if model_type == 'vasp':
-            from BUCToolkit.utils.model_wrappers import VASP_PluginModel
+            from BUCToolkit.model_wrappers import VASP_PluginModel
             return VASP_PluginModel(**model_wrapper_config)
         if model_type == 'mace':
-            from BUCToolkit.utils.model_wrappers import MACEWrapper
+            from BUCToolkit.model_wrappers import MACEWrapper
             return MACEWrapper(**model_config)
         return model(**model_config)
 
@@ -974,7 +970,7 @@ class _BaseAPI(_CONFIGS):
                     **(self._data_loader_configs or {}),
                     'model_config': model_config,
                 }
-            from BUCToolkit.utils.model_wrappers import MACEModelWrapper
+            from BUCToolkit.model_wrappers import MACEModelWrapper
             wrapper = MACEModelWrapper(model)
             # check the block scheme
             if n_batch_block <= 0:
@@ -996,7 +992,7 @@ class _BaseAPI(_CONFIGS):
                 wrapper, splitter, splitter, n_batch_block, False
             )
         if model_type == 'pyg_multi':
-            from BUCToolkit.utils.model_wrappers import Model_Wrapper_pyg_MultiDevice
+            from BUCToolkit.model_wrappers import Model_Wrapper_pyg_MultiDevice
             wrapper = Model_Wrapper_pyg_MultiDevice(model, **model_wrapper_config)
             if n_batch_block <= 0:
                 return wrapper

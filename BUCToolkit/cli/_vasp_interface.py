@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
-from BUCToolkit.utils.model_wrappers import VASP_PluginModel
+from BUCToolkit.model_wrappers import VASP_PluginModel
 
 
 def run_btvasp(

@@ -764,13 +764,13 @@ function(
 ```text
 高级 API / CLI -> 模型与数据设置 -> 模型适配器 --------+
                                                    |
-PyG、VASP 及多设备模型 -> utils/model_wrappers ------+-> func / grad_func 协议
+PyG、VASP 及多设备模型 -> model_wrappers ------------+-> func / grad_func 协议
                                                    |             |
 用户自定义函数与外部计算程序 --------------------------+             v
                                          BatchOptim / BatchMD / BatchMC
 ```
 
-`BUCToolkit/utils/model_wrappers/` 中的适配器将常见模型接口转换为基于坐标的能量和梯度调用。
+`BUCToolkit/model_wrappers/` 中的适配器将常见模型接口转换为基于坐标的能量和梯度调用。
 例如，PyG 适配器负责更新图对象中的坐标、执行模型，并通过底层算法所需的协议提供能量和力。
 适配层只负责提供便利；数值引擎本身不依赖深度学习模型或某一种特定的图框架，因而仍可独立使用。
 

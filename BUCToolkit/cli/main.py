@@ -10,7 +10,6 @@ input files and args.
 
 import sys
 import argparse
-import time
 import os
 import re
 import warnings
@@ -267,10 +266,10 @@ def parse_center_input_file(
 
     # Section: load model
     if model_type == 'vasp':
-        from BUCToolkit.utils.model_wrappers import VASP_PluginModel
+        from BUCToolkit.model_wrappers import VASP_PluginModel
         udf_model = VASP_PluginModel
     elif model_type == 'mace':
-        from BUCToolkit.utils.model_wrappers import MACEWrapper
+        from BUCToolkit.model_wrappers import MACEWrapper
         udf_model = MACEWrapper
     elif model_override is None:
         model_file = config.get('MODEL_FILE', None)

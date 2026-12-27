@@ -241,7 +241,7 @@ regular-batch wrapper，以及没有有效分块器的自定义 wrapper 会发�
 
 Python 调用者可使用 `BUCToolkit.utils.function_utils.make_block_wrapper`，签名为
 `make_block_wrapper(wrapper, splitter, grad_splitter=None, n_block=1, is_grad_func_contain_y=False)`。
-`BUCToolkit.utils.model_wrappers.splitters.get_splitter(name, file_path=None)` 用于获取预设分块器类，
+`BUCToolkit.model_wrappers.splitters.get_splitter(name, file_path=None)` 用于获取预设分块器类，
 或从文件加载指定名称的类。`make_block_wrapper` 对 `_WRAPPER_TYPE='pyg'` 或
 `is_grad_func_contain_y=True` 选择成对子类，否则选择独立评估子类。y 依赖 Grad 要求
 Energy 和 Grad 使用相同调用参数；高级 API 集成固定传入 `False`。
