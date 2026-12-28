@@ -375,9 +375,9 @@ buctoolkit --test fast     # 短步数 smoke 检查, 只检查代码通过性
   `MODEL_FILE` 和 `MODEL_NAME` 指定。
 
 `N_BATCH_BLOCK` 设置单次内层模型调用评估的最大结构数；`<= 0` 关闭分块。
-`pyg`、`pyg_multi` 和 MACE 推理使用成对 `pyg` 路径，逐块同时评估 Energy 和 Grad，
+`pyg_splitter.py`、`pyg_multi` 和 MACE 推理使用成对 `pyg_splitter.py` 路径，逐块同时评估 Energy 和 Grad，
 因为此类模型推理会同时产出能量和力。自定义 wrapper 使用 `SPLITTER` 和
-`GRAD_SPLITTER`（`basic`、`pyg` 或 `custom`；`auto` 表示未设置自定义分块器）；`custom` 通过
+`GRAD_SPLITTER`（`regular_splitter.py`、`pyg_splitter.py` 或 `custom`；`auto` 表示未设置自定义分块器）；`custom` 通过
 `SPLITTER_FILE`/`SPLITTER_NAME` 和 `GRAD_SPLITTER_FILE`/`GRAD_SPLITTER_NAME`
 加载代码。通用 wrapper 独立评估 Energy 和 Grad，因此额外 args 和 kwargs 可以不同；
 PyG/DL wrapper 使用成对路径，Energy 和 Grad 必须使用相同调用参数。VASP、MACE 训练 loader、
@@ -457,8 +457,8 @@ VERBOSE: !!int 1        # 日志输出的详细程度
 DEVICE: !!str cpu       # 任务运行的设备
 BATCH_SIZE: !!int 1     # 计算时输入数据的批大小
 N_BATCH_BLOCK: !!int -1  # 单次模型评估块的最大结构数；<= 0 关闭分块
-SPLITTER: !!str auto     # 自定义 wrapper 的 func 分块器：auto、basic、pyg 或 custom
-GRAD_SPLITTER: !!str auto  # 自定义 wrapper 的 grad 分块器：auto、basic、pyg 或 custom
+SPLITTER: !!str auto     # 自定义 wrapper 的 func 分块器：auto、regular、pyg 或 custom
+GRAD_SPLITTER: !!str auto  # 自定义 wrapper 的 grad 分块器：auto、regular、pyg 或 custom
 ###SPLITTER_FILE: null   # 自定义 func 分块器源码文件；仅用于 SPLITTER=custom
 ###SPLITTER_NAME: null   # 自定义 func 分块器名称；仅用于 SPLITTER=custom
 ###GRAD_SPLITTER_FILE: null  # 自定义 grad 分块器源码文件；仅用于 GRAD_SPLITTER=custom

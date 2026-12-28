@@ -324,9 +324,7 @@ class _GenericBlockedWrapper(_BlockedWrapper):
             RuntimeError: If the block output is incomplete after Energy.
         """
         try:
-            blocks = self.splitter.cut(
-                self.n_block, X, None, *args, **kwargs
-            )
+            blocks = self.splitter.cut(X, None, args, kwargs)
             for block_x, block_args, block_kwargs in blocks:
                 block_energy = self.input_wrapper.Energy(
                     block_x, *block_args, **block_kwargs
@@ -360,9 +358,7 @@ class _GenericBlockedWrapper(_BlockedWrapper):
         if not th.is_tensor(X):
             raise TypeError(f'`X` must be a torch.Tensor, but got {type(X)}.')
         try:
-            blocks = self.grad_splitter.cut(
-                self.n_block, X, None, *args, **kwargs
-            )
+            blocks = self.grad_splitter.cut(X, None, args, kwargs)
             for block_x, block_args, block_kwargs in blocks:
                 block_grad = self.input_wrapper.Grad(
                     block_x, *block_args, **block_kwargs
@@ -414,11 +410,14 @@ class _PygBlockedWrapper(_BlockedWrapper):
             RuntimeError: If either splitter output is incomplete.
         """
         try:
+            # for pyg wrapper convention, arg[0] should be the PyG Batch object.
+            batch_scatter = getattr(args[0], 'batch', None) if len(args) > 0 else None
+            batch_scatter = batch_scatter if isinstance(batch_scatter, th.Tensor) else None
             func_blocks = self.splitter.cut(
-                self.n_block, X, None, *args, **kwargs
+                X, None, args, kwargs, batch_scatter
             )
             grad_blocks = self.grad_splitter.cut(
-                self.n_block, X, None, *args, **kwargs
+                X, None, args, kwargs, batch_scatter
             )
             if len(func_blocks) != len(grad_blocks):
                 raise ValueError(
@@ -437,6 +436,7 @@ class _PygBlockedWrapper(_BlockedWrapper):
                     func_x, *func_args, **func_kwargs
                 )
                 self.splitter.push(block_energy)
+                # if grad requires y, such as auto-grad, here must cache the grad.
                 if self._is_grad_contains_y:
                     block_grad = self.input_wrapper.Grad(
                         grad_x, block_energy, *grad_args, **grad_kwargs
@@ -496,8 +496,12 @@ class _PygBlockedWrapper(_BlockedWrapper):
                     )
                 self.purge_cache()
                 return grad
+            # cut to blocks
+            #   get batch_scatter from pyg Data obj
+            batch_scatter = getattr(args[0], 'batch', None) if len(args) > 0 else None
+            batch_scatter = batch_scatter if isinstance(batch_scatter, th.Tensor) else None
             blocks = self.grad_splitter.cut(
-                self.n_block, X, self._cache_energy, *args, **kwargs
+                X, self._cache_energy, args, kwargs, batch_scatter
             )
             for block_x, block_args, block_kwargs in blocks:
                 block_grad = self.input_wrapper.Grad(
@@ -527,9 +531,11 @@ def make_block_wrapper(
 
     Args:
         wrapper: Ordinary wrapper to block.
-        splitter: Splitter class for func/Energy outputs.
+        splitter: Splitter class for func/Energy outputs. Must accept
+            ``n_block`` as its constructor argument and declare a
+            ``_SPLITTER_TYPE`` matching the wrapper's ``_WRAPPER_TYPE``.
         grad_splitter: Splitter class for Grad outputs; defaults to
-            ``splitter``.
+            ``splitter`` and must satisfy the same contract.
         n_block: Maximum number of structures per block. Values ``<= 0``
             return ``wrapper`` unchanged.
         is_grad_func_contain_y: Whether the inner wrapper's Grad expects the
@@ -542,8 +548,10 @@ def make_block_wrapper(
         subclass; other wrappers use the independent subclass.
 
     Raises:
-        TypeError: If ``wrapper`` is not a ``_BaseWrapper``, a splitter is
-            not a class, or a splitter type does not match the wrapper.
+        TypeError: If ``wrapper`` is not a ``_BaseWrapper``, the wrapper
+            lacks a string ``_WRAPPER_TYPE``, a splitter is not a class, a
+            splitter lacks ``_SPLITTER_TYPE``, or a splitter type does not
+            match the wrapper's ``_WRAPPER_TYPE``.
 
     Note:
         For ``is_grad_func_contain_y=True``, the Energy and Grad calls must
@@ -559,16 +567,29 @@ def make_block_wrapper(
         return wrapper
     grad_cls = splitter if grad_splitter is None else grad_splitter
     wrapper_type = getattr(wrapper, '_WRAPPER_TYPE', None)
-    for splitter_cls in (splitter, grad_cls):
+    if not isinstance(wrapper_type, str):
+        raise TypeError(
+            f'The model wrapper {type(wrapper).__name__} must declare a '
+            f'string `_WRAPPER_TYPE`, but got {wrapper_type!r}.'
+        )
+    for param_name, splitter_cls in (
+            ('splitter', splitter), ('grad_splitter', grad_cls)):
         if not isinstance(splitter_cls, type):
             raise TypeError(
-                f'`splitter` must be a class, but got {type(splitter_cls)}.'
+                f'`{param_name}` must be a splitter class, but got '
+                f'{type(splitter_cls)}.'
             )
         splitter_type = getattr(splitter_cls, '_SPLITTER_TYPE', None)
-        if not isinstance(wrapper_type, str) or wrapper_type != splitter_type:
+        if splitter_type is None:
             raise TypeError(
-                'The model wrapper and splitter types do not match: '
-                f'{wrapper_type!r} != {splitter_type!r}.'
+                f'`{param_name}` must define a `_SPLITTER_TYPE` class '
+                f'attribute, but {splitter_cls.__name__} does not.'
+            )
+        if wrapper_type != splitter_type:
+            raise TypeError(
+                'The `_WRAPPER_TYPE` '
+                f'{wrapper_type!r} of the model wrapper does not match the '
+                f'`_SPLITTER_TYPE` {splitter_type!r} of `{param_name}`.'
             )
     blocked_cls = (
         _PygBlockedWrapper
@@ -577,8 +598,8 @@ def make_block_wrapper(
     )
     return blocked_cls(
         wrapper,
-        splitter(),
-        grad_cls(),
+        splitter(n_block),
+        grad_cls(n_block),
         n_block,
         is_grad_func_contain_y,
     )

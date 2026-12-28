@@ -81,7 +81,7 @@ SPLITTER: pyg
 GRAD_SPLITTER: pyg
 ```
 
-`N_BATCH_BLOCK <= 0` disables blocking. Built-in wrappers use the `pyg`
+`N_BATCH_BLOCK <= 0` disables blocking. Built-in wrappers use the `pyg_splitter.py`
 splitter; the splitter fields apply to custom wrappers. See
 [blocked model evaluation](manual.md#blocked-model-evaluation).
 

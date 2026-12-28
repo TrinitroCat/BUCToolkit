@@ -200,8 +200,8 @@ API 不再读取。两种 CMD 都要求 `BATCH_SIZE: 1`。也可以用
 
 ### 模型参数
 
-`MODEL_TYPE` 选择模型路径（`pyg`、`pyg_multi`、`mace`、`vasp` 或
-`custom`）。`pyg` 和 `pyg_multi` 使用 `MODEL_FILE` 与 `MODEL_NAME` 导入模型，
+`MODEL_TYPE` 选择模型路径（`pyg_splitter.py`、`pyg_multi`、`mace`、`vasp` 或
+`custom`）。`pyg_splitter.py` 和 `pyg_multi` 使用 `MODEL_FILE` 与 `MODEL_NAME` 导入模型，
 并将 `MODEL_CONFIG` 传给模型构造函数；`pyg_multi` 选择多进程 PyG 包装器，
 由 `MODEL_WRAPPER_CONFIG` 配置。`mace` 根据 `MODEL_CONFIG` 构造内置 MACE 模型。
 `vasp` 使用由 `MODEL_WRAPPER_CONFIG` 配置的外部进程包装器。自定义包装器通过
@@ -211,21 +211,21 @@ API 不再读取。两种 CMD 都要求 `BATCH_SIZE: 1`。也可以用
 ### 模型分块评估
 
 `N_BATCH_BLOCK > 0` 时，支持的模型 wrapper 会以不超过该值的结构数为块评估，外部 batch 协议不变。
-非正值关闭分块。内置 `pyg`、`pyg_multi` 和推理 MACE wrapper 使用成对 `pyg` 路径：
+非正值关闭分块。内置 `pyg_splitter.py`、`pyg_multi` 和推理 MACE wrapper 使用成对 `pyg_splitter.py` 路径：
 逐块同时评估 Energy 和 Grad，因为此类模型推理会同时产出能量和力。
 
 `MODEL_TYPE: custom` 使用 `SPLITTER` 和 `GRAD_SPLITTER`；自定义 wrapper 必须选择
-`basic`、`pyg` 或 `custom`；默认的 `auto` 表示未选择分块器，会发出警告。`GRAD_SPLITTER: auto`
+`regular_splitter.py`、`pyg_splitter.py` 或 `custom`；默认的 `auto` 表示未选择分块器，会发出警告。`GRAD_SPLITTER: auto`
 复用函数分块器。
 
 | 参数 | 取值/类型 | 说明 |
 | --- | --- | --- |
-| `SPLITTER` | `auto`、`basic`、`pyg`、`custom` | 自定义 wrapper 的函数评估分块器。 |
-| `GRAD_SPLITTER` | `auto`、`basic`、`pyg`、`custom` | 梯度评估分块器；`auto` 复用 `SPLITTER`。 |
+| `SPLITTER` | `auto`、`regular_splitter.py`、`pyg_splitter.py`、`custom` | 自定义 wrapper 的函数评估分块器。 |
+| `GRAD_SPLITTER` | `auto`、`regular_splitter.py`、`pyg_splitter.py`、`custom` | 梯度评估分块器；`auto` 复用 `SPLITTER`。 |
 | `SPLITTER_FILE`、`SPLITTER_NAME` | 路径、名称 | `SPLITTER=custom` 时加载自定义函数分块器；两者必须同时提供。 |
 | `GRAD_SPLITTER_FILE`、`GRAD_SPLITTER_NAME` | 路径、名称 | `GRAD_SPLITTER=custom` 时加载自定义梯度分块器；两者都未提供时复用函数分块器。 |
 
-`basic` 沿 `X` 第一维切分规则结构批次。`pyg` 是显式 PyG 风格图协议；其 graph 固定为
+`regular_splitter.py` 沿 `X` 第一维切分规则结构批次。`pyg_splitter.py` 是显式 PyG 风格图协议；其 graph 固定为
 `args[0]`，结构边界来自图的 `batch`/`ptr` 布局。它按原子分组切分扁平化后的 `X`，
 blocked wrapper 在组装后按调用方的原始 `X` 形状恢复梯度，不再根据 `X.shape` 推断布局。
 通用 wrapper 独立评估 Energy 和 Grad，因此额外 args 和 kwargs 可以不同；PyG/DL wrapper
@@ -248,7 +248,7 @@ Energy 和 Grad 使用相同调用参数；高级 API 集成固定传入 `False`
 
 ## 高级 API 参数
 
-高级任务类接收 `config_file`，以及可选的 `data_type`（`pyg` 或 `dgl`）。
+高级任务类接收 `config_file`，以及可选的 `data_type`（`pyg_splitter.py` 或 `dgl`）。
 常见调用顺序如下：
 
 ```python

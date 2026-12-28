@@ -77,7 +77,7 @@ SPLITTER: pyg
 GRAD_SPLITTER: pyg
 ```
 
-`N_BATCH_BLOCK <= 0` 关闭分块。内置 wrapper 使用 `pyg` 分块器；这两个分块器字段
+`N_BATCH_BLOCK <= 0` 关闭分块。内置 wrapper 使用 `pyg_splitter.py` 分块器；这两个分块器字段
 仅对自定义 wrapper 生效。参见[模型分块评估](manual-zh.md#模型分块评估)。
 
 ## 加载与转换结构文件

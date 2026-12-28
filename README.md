@@ -391,10 +391,10 @@ The executable path keeps model loading and model adaptation separate:
   separate and is still selected by `MODEL_FILE` and `MODEL_NAME` when needed.
 
 `N_BATCH_BLOCK` sets the maximum number of structures evaluated in one inner
-model call; values `<= 0` disable blocking. `pyg`, `pyg_multi`, and MACE
-inference use the paired `pyg` path, evaluating Energy and Grad together per
+model call; values `<= 0` disable blocking. `pyg_splitter.py`, `pyg_multi`, and MACE
+inference use the paired `pyg_splitter.py` path, evaluating Energy and Grad together per
 block because model inference yields energy and forces together. Custom
-wrappers use the `SPLITTER` and `GRAD_SPLITTER` settings (`basic`, `pyg`, or
+wrappers use the `SPLITTER` and `GRAD_SPLITTER` settings (`regular_splitter.py`, `pyg_splitter.py`, or
 `custom`; `auto` leaves a custom splitter unset);
 `custom` loads code through `SPLITTER_FILE`/`SPLITTER_NAME` and
 `GRAD_SPLITTER_FILE`/`GRAD_SPLITTER_NAME`. Generic wrappers evaluate Energy
@@ -485,8 +485,8 @@ VERBOSE: !!int 1        # verbosity level for log output
 DEVICE: !!str cpu       # the device on which the task would run
 BATCH_SIZE: !!int 1     # the batch size of input data during calculation
 N_BATCH_BLOCK: !!int -1  # maximum structures per model-evaluation block; <= 0 disables blocking
-SPLITTER: !!str auto     # custom-wrapper func splitter: auto, basic, pyg, or custom
-GRAD_SPLITTER: !!str auto  # custom-wrapper grad splitter: auto, basic, pyg, or custom
+SPLITTER: !!str auto     # custom-wrapper func splitter: auto, regular, pyg, or custom
+GRAD_SPLITTER: !!str auto  # custom-wrapper grad splitter: auto, regular, pyg, or custom
 ###SPLITTER_FILE: null   # custom func splitter source file; only for SPLITTER=custom
 ###SPLITTER_NAME: null   # custom func splitter name; only for SPLITTER=custom
 ###GRAD_SPLITTER_FILE: null  # custom grad splitter source file; only for GRAD_SPLITTER=custom

@@ -223,8 +223,8 @@ images for CMD and ignores `N_IMAGES`; it is mutually exclusive with the
 
 ### Model fields
 
-`MODEL_TYPE` selects the model path (`pyg`, `pyg_multi`, `mace`, `vasp`, or
-`custom`). `pyg` and `pyg_multi` import a model class from `MODEL_FILE` and
+`MODEL_TYPE` selects the model path (`pyg_splitter.py`, `pyg_multi`, `mace`, `vasp`, or
+`custom`). `pyg_splitter.py` and `pyg_multi` import a model class from `MODEL_FILE` and
 `MODEL_NAME`; `MODEL_CONFIG` is passed to its constructor. `pyg_multi` selects
 the multiprocessing PyG wrapper, configured with `MODEL_WRAPPER_CONFIG`.
 `mace` constructs the built-in MACE model from `MODEL_CONFIG`. `vasp` uses the
@@ -238,24 +238,24 @@ See [model and checkpoint](examples.md#configure-a-model-and-checkpoint).
 
 `N_BATCH_BLOCK > 0` evaluates supported model wrappers in blocks of at most
 that many structures while preserving the external batch protocol. Values
-`<= 0` disable blocking. Built-in `pyg`, `pyg_multi`, and inference MACE
-wrappers use the paired `pyg` path: each block evaluates Energy and Grad
+`<= 0` disable blocking. Built-in `pyg_splitter.py`, `pyg_multi`, and inference MACE
+wrappers use the paired `pyg_splitter.py` path: each block evaluates Energy and Grad
 together because model inference yields energy and forces together.
 
 For `MODEL_TYPE: custom`, `SPLITTER` and `GRAD_SPLITTER` select splitters. A
-custom wrapper must choose `basic`, `pyg`, or `custom`; the default `auto`
+custom wrapper must choose `regular_splitter.py`, `pyg_splitter.py`, or `custom`; the default `auto`
 leaves the splitter unset and warns. `GRAD_SPLITTER: auto` reuses the function
 splitter.
 
 | Field | Values / type | Meaning |
 | --- | --- | --- |
-| `SPLITTER` | `auto`, `basic`, `pyg`, `custom` | Function-evaluation splitter for a custom wrapper. |
-| `GRAD_SPLITTER` | `auto`, `basic`, `pyg`, `custom` | Gradient-evaluation splitter; `auto` reuses `SPLITTER`. |
+| `SPLITTER` | `auto`, `regular_splitter.py`, `pyg_splitter.py`, `custom` | Function-evaluation splitter for a custom wrapper. |
+| `GRAD_SPLITTER` | `auto`, `regular_splitter.py`, `pyg_splitter.py`, `custom` | Gradient-evaluation splitter; `auto` reuses `SPLITTER`. |
 | `SPLITTER_FILE`, `SPLITTER_NAME` | path, name | Load a custom function splitter when `SPLITTER=custom`; both are required. |
 | `GRAD_SPLITTER_FILE`, `GRAD_SPLITTER_NAME` | path, name | Load a custom gradient splitter when `GRAD_SPLITTER=custom`; if both are omitted, reuse the function splitter. |
 
-`basic` splits a regular structure batch along the first dimension of `X`.
-`pyg` is the explicit PyG-like graph contract; its graph is always `args[0]`,
+`regular_splitter.py` splits a regular structure batch along the first dimension of `X`.
+`pyg_splitter.py` is the explicit PyG-like graph contract; its graph is always `args[0]`,
 and structure boundaries come from the graph `batch`/`ptr` layout. It slices
 the atom-flattened `X` into per-structure blocks, and the blocked wrapper
 reshapes the assembled gradient back to the caller's `X` layout instead of
@@ -288,7 +288,7 @@ the same call arguments; high-level API integration passes `False`.
 ## High-level API Parameters
 
 All high-level task classes receive `config_file` and optional `data_type`
-(`pyg` or `dgl`). The common setup is:
+(`pyg_splitter.py` or `dgl`). The common setup is:
 
 ```python
 runner = Task(config_file)

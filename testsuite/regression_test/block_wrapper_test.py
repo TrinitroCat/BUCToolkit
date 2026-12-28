@@ -17,7 +17,7 @@ from BUCToolkit.utils.function_utils import (
 )
 from BUCToolkit.model_wrappers.pyg_model_wrappers import Model_Wrapper_pyg
 from BUCToolkit.model_wrappers.splitters import (
-    BasicSplitter,
+    RegularSplitter,
     PygSplitter,
     SPLITTER_PRESETS,
     get_splitter,
@@ -27,7 +27,7 @@ from BUCToolkit.model_wrappers.splitters import (
 class LinearWrapper(_BaseWrapper):
     """Toy wrapper with per-structure energy and gradient and a scale argument."""
 
-    _WRAPPER_TYPE = 'basic'
+    _WRAPPER_TYPE = 'regular'
 
     def __init__(self) -> None:
         super().__init__(nn.Identity())
@@ -46,7 +46,7 @@ class LinearWrapper(_BaseWrapper):
 class YDependentWrapper(_BaseWrapper):
     """Toy wrapper whose gradient needs the block energy y."""
 
-    _WRAPPER_TYPE = 'basic'
+    _WRAPPER_TYPE = 'regular'
 
     def __init__(self) -> None:
         super().__init__(nn.Identity())
@@ -65,7 +65,7 @@ class YDependentWrapper(_BaseWrapper):
 class XOnlyWrapper(_BaseWrapper):
     """Toy wrapper whose Energy and Grad only take coordinates."""
 
-    _WRAPPER_TYPE = 'basic'
+    _WRAPPER_TYPE = 'regular'
 
     def __init__(self) -> None:
         super().__init__(nn.Identity())
@@ -123,10 +123,11 @@ def make_graph(pos_list):
 
 
 class _LinearSplitter:
-    _SPLITTER_TYPE = 'basic'
+    _SPLITTER_TYPE = 'regular'
     factor = 1.0
 
-    def __init__(self):
+    def __init__(self, n_block):
+        self.n_block = n_block
         self.reset()
 
     def reset(self):
@@ -135,14 +136,16 @@ class _LinearSplitter:
         self._n_blocks = 0
         self._ptr = 0
 
-    def cut(self, n_block, X, y, scale):
+    def cut(self, X, y, func_args=(), func_kwargs=None, batch_scatter=None,
+            *, split_args=(), split_kwargs=None):
         if not self.is_output_completed:
             raise RuntimeError('Cannot cut before output completion.')
         self.is_output_completed = False
         self._ptr = 0
+        scale = func_args[0]
         blocks = []
-        for start in range(0, X.shape[0], n_block):
-            stop = min(start + n_block, X.shape[0])
+        for start in range(0, X.shape[0], self.n_block):
+            stop = min(start + self.n_block, X.shape[0])
             blocks.append(
                 (X[start:stop], (self.factor * scale[start:stop],), {})
             )
@@ -180,8 +183,10 @@ class LinearGradSplitter(_LinearSplitter):
 class MismatchedGradSplitter(_LinearSplitter):
     factor = 2.0
 
-    def cut(self, n_block, X, y, scale):
+    def cut(self, X, y, func_args=(), func_kwargs=None, batch_scatter=None,
+            *, split_args=(), split_kwargs=None):
         self.is_output_completed = False
+        scale = func_args[0]
         return [
             (X[:3], (2.0 * scale[:3],), {}),
             (X[3:], (2.0 * scale[3:],), {}),
@@ -191,8 +196,10 @@ class MismatchedGradSplitter(_LinearSplitter):
 class SingleBlockSplitter(_LinearSplitter):
     factor = 1.0
 
-    def cut(self, n_block, X, y, scale):
+    def cut(self, X, y, func_args=(), func_kwargs=None, batch_scatter=None,
+            *, split_args=(), split_kwargs=None):
         self.is_output_completed = False
+        scale = func_args[0]
         return [(X, (scale,), {})]
 
 
@@ -239,7 +246,7 @@ class BlockWrapperTest(unittest.TestCase):
         X = th.randn(4, 3, 3)
         wrapper = FailOnceGradWrapper()
         blocked = make_block_wrapper(
-            wrapper, BasicSplitter, BasicSplitter, n_block=2
+            wrapper, RegularSplitter, RegularSplitter, n_block=2
         )
         with self.assertRaises(RuntimeError):
             blocked.Grad(X)
@@ -337,7 +344,7 @@ class BlockWrapperTest(unittest.TestCase):
         X = th.randn(5, 3, 3)
         wrapper = XOnlyWrapper()
         blocked = make_block_wrapper(
-            wrapper, BasicSplitter, BasicSplitter, n_block=2
+            wrapper, RegularSplitter, RegularSplitter, n_block=2
         )
         self.assertTrue(th.allclose(
             blocked.Energy(X), XOnlyWrapper().Energy(X)
@@ -348,12 +355,12 @@ class BlockWrapperTest(unittest.TestCase):
 
     def test_basic_splitter_state_machine(self):
         X = th.randn(4, 3, 3)
-        splitter = BasicSplitter()
+        splitter = RegularSplitter(2)
         self.assertTrue(splitter.is_output_completed)
-        blocks = splitter.cut(2, X, None)
+        blocks = splitter.cut(X, None)
         self.assertFalse(splitter.is_output_completed)
         with self.assertRaises(RuntimeError):
-            splitter.cut(2, X, None)
+            splitter.cut(X, None)
         with self.assertRaises(RuntimeError):
             splitter.take_output()
         splitter.push(blocks[0][0] * 2.0)
@@ -426,8 +433,8 @@ class BlockWrapperTest(unittest.TestCase):
         graph = make_graph(positions)
         X = th.as_tensor(np.concatenate(positions, axis=0), dtype=th.float32)
         X = X.unsqueeze(0)
-        splitter = PygSplitter()
-        blocks = splitter.cut(1, X, None, graph)
+        splitter = PygSplitter(1)
+        blocks = splitter.cut(X, None, (graph,))
         self.assertEqual(len(blocks), 3)
         self.assertEqual(blocks[0][0].shape, (2, 3))
         self.assertEqual(blocks[1][0].shape, (3, 3))
@@ -442,9 +449,9 @@ class BlockWrapperTest(unittest.TestCase):
         ))
 
     def test_splitter_presets(self):
-        self.assertIs(get_splitter('basic'), BasicSplitter)
+        self.assertIs(get_splitter('regular'), RegularSplitter)
         self.assertIs(get_splitter('pyg'), PygSplitter)
-        self.assertIn('basic', SPLITTER_PRESETS)
+        self.assertIn('regular', SPLITTER_PRESETS)
         self.assertIn('pyg', SPLITTER_PRESETS)
         with self.assertRaises(ValueError):
             get_splitter('not-a-preset')
@@ -506,14 +513,14 @@ class ModelWrapperFactoryTest(unittest.TestCase):
     def test_factory_blocks_custom_wrapper_with_preset_splitter(self):
         wrapper = self._api(
             N_BATCH_BLOCK=2,
-            SPLITTER='basic',
-            GRAD_SPLITTER='basic',
+            SPLITTER='regular',
+            GRAD_SPLITTER='regular',
         )._build_model_wrapper(
             XOnlyWrapper(), hyperparam=self._hyperparam('custom')
         )
         self.assertIsInstance(wrapper, _BlockedWrapper)
-        self.assertIsInstance(wrapper.splitter, BasicSplitter)
-        self.assertIsInstance(wrapper.grad_splitter, BasicSplitter)
+        self.assertIsInstance(wrapper.splitter, RegularSplitter)
+        self.assertIsInstance(wrapper.grad_splitter, RegularSplitter)
         self.assertIsNot(wrapper.splitter, wrapper.grad_splitter)
         X = th.randn(5, 3, 3)
         self.assertTrue(th.allclose(wrapper.Energy(X), XOnlyWrapper().Energy(X)))
@@ -536,7 +543,7 @@ class ModelWrapperFactoryTest(unittest.TestCase):
             wrapper = self._api(
                 N_BATCH_BLOCK=2,
                 SPLITTER='custom',
-                SPLITTER_NAME='basic',
+                SPLITTER_NAME='regular',
             )._build_model_wrapper(
                 XOnlyWrapper(), hyperparam=self._hyperparam('custom')
             )
@@ -544,9 +551,9 @@ class ModelWrapperFactoryTest(unittest.TestCase):
         with self.assertWarns(RuntimeWarning):
             wrapper = self._api(
                 N_BATCH_BLOCK=2,
-                SPLITTER='basic',
+                SPLITTER='regular',
                 GRAD_SPLITTER='custom',
-                GRAD_SPLITTER_NAME='basic',
+                GRAD_SPLITTER_NAME='regular',
             )._build_model_wrapper(
                 XOnlyWrapper(), hyperparam=self._hyperparam('custom')
             )
@@ -554,10 +561,10 @@ class ModelWrapperFactoryTest(unittest.TestCase):
 
     def test_factory_custom_splitter_file(self):
         code = (
-            'from BUCToolkit.model_wrappers.splitters.basic import '
-            'BasicSplitter\n'
-            'class custom_split(BasicSplitter):\n'
-            '    _SPLITTER_TYPE = "basic"\n'
+            'from BUCToolkit.model_wrappers.splitters.regular_splitter import '
+            'RegularSplitter\n'
+            'class custom_split(RegularSplitter):\n'
+            '    _SPLITTER_TYPE = "regular"\n'
         )
         with tempfile.NamedTemporaryFile(
                 mode='w', suffix='.py', delete=False

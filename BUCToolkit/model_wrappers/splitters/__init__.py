@@ -7,11 +7,11 @@
 
 from typing import Any
 
-from .basic import BasicSplitter
-from .pyg import PygSplitter
+from .regular_splitter import RegularSplitter
+from .pyg_splitter import PygSplitter
 
 SPLITTER_PRESETS = {
-    'basic': BasicSplitter,
+    'regular': RegularSplitter,
     'pyg': PygSplitter,
 }
 
@@ -23,7 +23,7 @@ def get_splitter(
     """Return a registered splitter class or load one from a file.
 
     Args:
-        name: Preset keyword (for example ``'basic'`` or ``'pyg'``) when
+        name: Preset keyword (for example ``'regular'`` or ``'pyg'``) when
             ``file_path`` is ``None``; otherwise the class name in the file.
         file_path: Python source file to load the named splitter class from.
 
@@ -63,4 +63,4 @@ def get_splitter(
     return splitter
 
 
-__all__ = ['BasicSplitter', 'PygSplitter', 'SPLITTER_PRESETS', 'get_splitter']
+__all__ = ['RegularSplitter', 'PygSplitter', 'SPLITTER_PRESETS', 'get_splitter']

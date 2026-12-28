@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Unified the batch-splitter protocol behind a new `_BaseSplitter` abstract
+  base class. `n_block` moved from `cut` into the splitter constructor: `cut`
+  is now `cut(X, y, func_args=(), func_kwargs=None, batch_scatter=None, *,
+  split_args=(), split_kwargs=None)`, and `make_block_wrapper` builds
+  splitters as `splitter(n_block)`. `PygSplitter` takes the per-element
+  `batch_scatter` from the caller (extracted from the leading PyG graph
+  argument) and otherwise requires a tensor `graph.ptr`; it rejects an empty
+  batch and cross-checks the resolved structure count against the graph. Both
+  splitters reject non-positive `n_block` and commit block state only after a
+  successful cut. Custom splitter classes must accept `n_block` and declare a
+  matching `_SPLITTER_TYPE`; the regression fixtures were migrated.
 - Changed the default `steplength_sheme` of `KrylovNewton` (and therefore the
   KRYLOV path of `StructureOptimization` and the CLI) from `trust_region` to
   `1d_trust_region`: a pure-1D two-branch trust region in which one exact HVP
@@ -96,7 +107,7 @@
   merge into `read_dump_arrays`.
 - Added global `N_BATCH_BLOCK` model-evaluation blocking: `make_block_wrapper`
   composites an ordinary `_BaseWrapper` with independent func/grad splitters
-  (`BasicSplitter` and `PygSplitter`) and selects paired or independent blocked
+  (`RegularSplitter` and `PygSplitter`) and selects paired or independent blocked
   subclasses by `_WRAPPER_TYPE`. PyG/DL wrappers evaluate Energy and Grad in
   one block loop and replay the cached full-batch gradient; generic wrappers
   evaluate Energy and Grad independently with their own args and kwargs.
@@ -105,7 +116,7 @@
   evaluations reset splitter and cache state. `PygSplitter` slices atom-flattened
   `X` using graph `batch`/`ptr` counts, and the wrapper restores the assembled
   gradient to the caller's `X` shape. Construction checks
-  `_WRAPPER_TYPE`/`_SPLITTER_TYPE`. The `basic` and `pyg` presets are selected
+  `_WRAPPER_TYPE`/`_SPLITTER_TYPE`. The `regular_splitter.py` and `pyg_splitter.py` presets are selected
   through top-level string keywords; `custom` loads splitter classes via
   `SPLITTER_FILE`/`SPLITTER_NAME` with paired file/name validation. Unsupported
   wrappers warn and continue unblocked, and inner wrappers whose Grad consumes
