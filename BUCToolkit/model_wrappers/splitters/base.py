@@ -27,9 +27,12 @@ class _BaseSplitter(ABC):
             ``_WRAPPER_TYPE`` by ``make_block_wrapper``.
 
     Note:
-        Every concrete splitter must accept ``n_block`` as its constructor
-        argument; ``make_block_wrapper`` instantiates splitters as
+        Splitters instantiated by ``make_block_wrapper`` must accept
+        ``n_block`` as their constructor argument: it instantiates them as
         ``splitter(n_block)`` and no longer passes ``n_block`` to ``cut``.
+        Other splitters — for example distributed partitioners constructed
+        directly by their wrapper — take whatever shared construction
+        metadata they need instead.
         Inheriting this base class is optional: any class implementing
         ``reset``, ``cut``, ``push``, and ``take_output`` with a matching
         ``_SPLITTER_TYPE`` satisfies the protocol.

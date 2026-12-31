@@ -17,6 +17,7 @@
     - [Using as an Executable Program](#using-as-an-executable-program)
     - [Input File Template](#input-file-template)
     - [Post-processing](#post-processing)
+  - [Environment variables](#environment-variables)
   - [Features](#features)
     - [Flexible Function Interfaces](#flexible-function-interfaces)
     - [Highly Customizable Algorithms](#highly-customizable-algorithms)
@@ -756,6 +757,20 @@ graph = CreateDglData().feat2graph_list(bs3)
 
 ```
 Wherein, the args of `indices` specify the selected parts to read and write instead of all files.
+
+## Environment variables
+
+BUCToolkit reads the following environment variables; all are optional. `BUCTOOLKIT_MPI_BACKEND` and the `BUCTOOLKIT_WORKER_TASK` family are normalized at import time: an empty value means "unset", and a misconfiguration fails loudly on every rank. The remaining variables are read as-is by their consumers.
+
+### BUCToolkit configuration
+
+| Variable | Default | Read by | Meaning |
+|---|---|---|---|
+| `BT_FLOAT_TYPE` | `float32` | `BaseMotion`, `BaseConstraints`, `_BaseMD`, `NVT`, `_BaseMC`, `_BaseOpt` (import time) | Floating-point precision type (`float32` / `float64`) |
+| `BUCTOOLKIT_KERNEL_BLOCKSIZE` | `auto` | `BatchMD/fused_ops` | Block size for fused kernels |
+| `BUCTOOLKIT_MPI_BACKEND` | `gloo` | `mpi_init` (the single backend configuration entry) | Built-in MPI backend keyword. Custom backends are not configured here: implement `BaseMPI` and inject the instance as `comm` (API mode). |
+| `BUCTOOLKIT_WORKER_TASK` | (unset) | `WorkerTasks` package (import time) | Built-in worker task keyword (`scalable_model_eval`); mutually exclusive with the `_FILE`/`_NAME` pair |
+| `BUCTOOLKIT_WORKER_TASK_FILE` + `BUCTOOLKIT_WORKER_TASK_NAME` | (unset) | `WorkerTasks` package (import time) | Custom worker task: Python file path and class name, loaded with the user-defined loader idiom; both must be provided together |
 
 ## Features
 

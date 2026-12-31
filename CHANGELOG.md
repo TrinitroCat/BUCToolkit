@@ -2,6 +2,54 @@
 
 ## Unreleased
 
+- Added the distributed wrapper stack on the splitter protocol with an
+  entry-gate architecture: the package root diverts non-zero ranks at import
+  time (before any program code loads), so workers never execute master-side
+  logic and user code carries zero rank branches; single-process runs get a
+  neutral sentinel communicator and proceed unchanged.
+  `Bases/Distribution/MPI/BaseMPI.py` defines the MPI-subset protocol
+  (`BaseMPI`) with tensor and object channels on world-communicator
+  semantics: comm-relative ranks and `MPI_Comm_split`-style
+  `split(color, key)`. `mpi_init` performs the three-state initialization
+  (reuse an initialized group / join on the complete launcher triple /
+  sentinel), keeping every launcher-environment detail inside the Gloo
+  backend (`GlooMPI`, which absorbs the legacy `_ensure_process_group`
+  semantics and raises `NotImplementedError` for nested splits — group
+  creation is a whole-main-group collective in torch); the rendezvous and
+  operation timeout defaults to 15 minutes.
+  The backend is chosen at this single entry — the `backend` argument or
+  the `BUCTOOLKIT_MPI_BACKEND` environment variable (default `gloo`); no
+  code outside `mpi_init` selects or knows the active backend.
+  `Bases/Distribution/WorkerTasks/` carries the task layer: the public pure
+  checker `check_construction_info` validates the envelope format,
+  `BaseWorkerTask` is a pure holder of the self-contained envelope and the
+  process-lifetime communicator (every construction decision belongs to
+  the subclass); the package composition root binds the concrete task to
+  the neutral gate through the `BUCTOOLKIT_WORKER_TASK` environment family
+  (built-in keyword, or the `_FILE`/`_NAME` pair for a custom task). All
+  BUCToolkit environment variables are centrally documented in the README.
+  `_ScalablePygWrapper` hides all distribution inside
+  `Energy`/`Grad`: rank 0 dispatches with an isend pipeline overlapping its
+  local evaluation, collects status-before-tensors, and caches the paired
+  raw forces so a matching `Grad` needs no communication; at construction it
+  broadcasts the `construction_info` envelope — the model and evaluator
+  module sources concatenated into one bare-code text, both class names in
+  construction order, per-class data arguments, the heap (CPU state dict
+  and round configuration), and the per-rank device list. Workers execute
+  the source into a rank-determined, zero-seeded namespace and construct
+  the classes in order, refilling dependency pointers (`ArgsPointer` /
+  `KwargsPointer` — holes in `data` naming the instances each argument
+  needs, optionally shaped by a picklable `preprocessing`) with the
+  instances built so far, so the evaluator wraps the model without any
+  instance riding the wire — then serve rounds
+  through `_ScalablePygWrapper.slave_calc` and exit cleanly via
+  `WorkerProcessExit`; a failed worker reports its traceback and rank 0
+  fails fast at construction. `PygScalableSplitter`
+  partitions one batch across flat rank-per-device ranks with a plain
+  unit-capacity LPT and restores outputs by `index_copy_`. The
+  `_BaseSplitter` note now scopes the `n_block` constructor convention to
+  splitters instantiated by `make_block_wrapper`. The legacy scalable/mp/mt
+  wrappers are unchanged.
 - Unified the batch-splitter protocol behind a new `_BaseSplitter` abstract
   base class. `n_block` moved from `cut` into the splitter constructor: `cut`
   is now `cut(X, y, func_args=(), func_kwargs=None, batch_scatter=None, *,

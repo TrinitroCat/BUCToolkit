@@ -21,8 +21,20 @@ else:
         f"BUCToolkit has not been tested on this platform. Please be careful!",
         Warning
     )
+###############################################################################
+###################    SCALABLE MULTIPROCESSING ONLY           ################
+# The package entry gate: divert non-zero distributed ranks into the worker
+# task flow before any program code loads. Under a launcher (torchrun or
+# mpirun, etc.) every rank imports the package; rank 0 returns immediately, and
+# single-process runs proceed through the neutral sentinel communicator.
+from BUCToolkit.Bases.Distribution.WorkerTasks import handle_multiprocessing
+
+handle_multiprocessing()
+
+###############################################################################
 
 
+### NORMAL LOADING FOR SINGLE PROCESSING ###
 from BUCToolkit.BatchStructures.BatchStructuresBase import BatchStructures as Structures
 from BUCToolkit import utils
 from BUCToolkit.utils._Element_info import TRANSITION_METALS, TRANSITION_P_METALS, NOBLE_METALS, NONRADIOACTIVE_METALS

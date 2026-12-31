@@ -15,6 +15,7 @@ from .scalable_multi_devices_wrapper import (
     Model_Wrapper_pyg_ScalableMultiDevice,
     serve_distributed_evaluator,
 )
+from .scalable_pyg_wrapper import _ScalablePygWrapper
 from .VASP_model_wrapper import VASP_Model
 from .VASP_plugin_wrapper import VASP_PluginModel
 from .MACE_model_wrapper import MACEDataAdapter, MACEWrapper, MACEModelWrapper
@@ -29,6 +30,7 @@ __all__ = [
     'Model_Wrapper_pyg_MultiDevice',
     'Model_Wrapper_pyg_ScalableMultiDevice',
     'serve_distributed_evaluator',
+    '_ScalablePygWrapper',
     'VASP_Model',
     'VASP_PluginModel',
     'MACEDataAdapter',

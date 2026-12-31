@@ -16,6 +16,7 @@
   - [作为可执行程序使用](#作为可执行程序使用)
   - [输入文件模板](#输入文件模板)
   - [后处理](#后处理)
+  - [环境变量](#环境变量)
 - [功能特性](#功能特性)
   - [灵活的函数接口](#灵活的函数接口)
   - [高度可定制的算法](#高度可定制的算法)
@@ -716,6 +717,20 @@ graph = CreateDglData().feat2graph_list(bs3)
 ```
 
 其中，参数 `indices` 用于指定读取或写入的部分，而非所有文件。
+
+## 环境变量
+
+BUCToolkit 读取以下环境变量，全部可选。`BUCTOOLKIT_MPI_BACKEND` 与 `BUCTOOLKIT_WORKER_TASK` 家族在导入时归一化：空值视为"未设置"，配置错误在每个 rank 上响亮报错；其余变量由各自的消费方原样读取。
+
+### BUCToolkit 配置
+
+| 变量 | 默认值 | 读取方 | 含义 |
+|---|---|---|---|
+| `BT_FLOAT_TYPE` | `float32` | `BaseMotion`、`BaseConstraints`、`_BaseMD`、`NVT`、`_BaseMC`、`_BaseOpt`（导入时） | 浮点精度类型（`float32` / `float64`） |
+| `BUCTOOLKIT_KERNEL_BLOCKSIZE` | `auto` | `BatchMD/fused_ops` | 融合核的块大小 |
+| `BUCTOOLKIT_MPI_BACKEND` | `gloo` | `mpi_init`（唯一的后端配置入口） | 内置 MPI 后端关键字。自定义后端不在此配置：实现 `BaseMPI` 并将实例作为 `comm` 注入（API 模式）。 |
+| `BUCTOOLKIT_WORKER_TASK` | （未设置） | `WorkerTasks` 包（导入时） | 内置 worker 任务关键字（`scalable_model_eval`）；与 `_FILE`/`_NAME` 对互斥 |
+| `BUCTOOLKIT_WORKER_TASK_FILE` + `BUCTOOLKIT_WORKER_TASK_NAME` | （未设置） | `WorkerTasks` 包（导入时） | 自定义 worker 任务：Python 文件路径与类名，按用户自定义加载器惯例载入；两者必须同时提供 |
 
 ## 功能特性
 

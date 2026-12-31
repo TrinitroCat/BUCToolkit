@@ -10,7 +10,7 @@ from .check_structures import check_if_abnormal, check_if_converge, batched_chec
 import BUCToolkit.utils.batch_updaters
 import BUCToolkit.utils.index_ops
 from .ElemListReduce import elem_list_reduce
-from ._CheckModules import check_module
+from ._CheckModules import check_module, read_module_source
 from .exceptions import FatalError, IterationStuckError
 
 __all__ = [
@@ -21,6 +21,8 @@ __all__ = [
     'check_if_converge',
     'check_if_abnormal',
     'batched_check_files',
+    'check_module',
+    'read_module_source',
     'elem_list_reduce',
     'batch_updaters',
     'index_ops',
